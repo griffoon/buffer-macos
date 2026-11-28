@@ -36,6 +36,7 @@ struct HistoryView: View {
     let keys: PassthroughSubject<HistoryKey, Never>
     let initialMode: PanelMode
     let resize: (PanelMode) -> Void
+    let preview: (Clip, Int, Bool) -> Void
     let perform: (Clip, Bool) -> Void
     let close: () -> Void
     let destination: String?
@@ -48,6 +49,7 @@ struct HistoryView: View {
     @State private var confirmingClear = false
     @State private var clearAfterDismissal = false
     @State private var currentMode: PanelMode?
+    @State private var hovered: UUID?
     @FocusState private var focus: FocusTarget?
 
     private enum FocusTarget: Hashable { case cards, search }
@@ -55,7 +57,7 @@ struct HistoryView: View {
     private var mode: PanelMode { currentMode ?? initialMode }
 
     private var results: [Clip] {
-        if mode == .compact { return Array(store.entries.prefix(4)) }
+        if mode == .compact { return Array(store.entries.prefix(CompactMenuMetrics.maxRows)) }
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         return store.entries.filter { clip in
             filter.includes(clip) && words.allSatisfy { word in
@@ -87,6 +89,9 @@ struct HistoryView: View {
             if !Task.isCancelled { focus = .cards }
         }
         .onChange(of: query) { selection = nil }
+        .onChange(of: min(store.entries.count, CompactMenuMetrics.maxRows)) {
+            if mode == .compact { resize(.compact) }
+        }
         .onReceive(keys, perform: handleKey)
         .onExitCommand(perform: close)
         .sheet(isPresented: $showSettings, onDismiss: {
@@ -110,34 +115,56 @@ struct HistoryView: View {
     }
 
     private var compactPanel: some View {
-        HStack(spacing: 8) {
-            Group {
+        VStack(spacing: CompactMenuMetrics.footerSpacing) {
+            VStack(spacing: CompactMenuMetrics.rowSpacing) {
                 if results.isEmpty {
                     Text(emptyMessage)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: CompactMenuMetrics.rowHeight)
                 } else {
-                    resultList
+                    ForEach(Array(results.enumerated()), id: \.element.id) { index, clip in
+                        compactRow(clip, index: index)
+                    }
                 }
             }
-            .frame(maxHeight: .infinity)
             .focusable(interactions: .edit)
             .focused($focus, equals: .cards)
             .focusEffectDisabled()
 
-            Divider().frame(height: 29)
-            HStack(spacing: 0) {
-                if let selected {
-                    iconButton(hasTarget ? "Вставить" : "Копировать",
-                               symbol: hasTarget ? "return" : "doc.on.doc") { perform(selected, hasTarget) }
+            Divider().padding(.horizontal, 4)
+
+            HStack {
+                Button {
+                    switchMode(to: .history)
+                } label: {
+                    Label("История", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .labelStyle(CompactLabel())
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 7)
+                        .frame(height: CompactMenuMetrics.footerHeight)
+                        .contentShape(Rectangle())
                 }
-                iconButton("Показать историю", symbol: "arrow.up.left.and.arrow.down.right") { switchMode(to: .history) }
+                .buttonStyle(PressStyle())
+                .help("Раскрыть историю")
+                Spacer(minLength: 0)
+                if let selected {
+                    Button {
+                        perform(selected, hasTarget)
+                    } label: {
+                        Image(systemName: hasTarget ? "return" : "doc.on.doc")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 33, height: CompactMenuMetrics.footerHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .help(hasTarget ? "Вставить" : "Копировать")
+                    .accessibilityLabel(hasTarget ? "Вставить" : "Копировать")
+                }
             }
-            .fixedSize()
+            .frame(height: CompactMenuMetrics.footerHeight)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(CompactMenuMetrics.padding)
     }
 
     private var expandedPanel: some View {
@@ -258,15 +285,12 @@ struct HistoryView: View {
     private var resultList: some View {
         ScrollViewReader { scroller in
             ScrollView(.horizontal) {
-                LazyHStack(spacing: mode == .compact ? 4 : 11) {
+                LazyHStack(spacing: 11) {
                     ForEach(results) { clip in
-                        Group {
-                            if mode == .compact { compactCard(clip) } else { resultCard(clip) }
-                        }
-                        .id(clip.id)
+                        resultCard(clip).id(clip.id)
                     }
                 }
-                .padding(.horizontal, mode == .compact ? 0 : 3)
+                .padding(.horizontal, 3)
                 .padding(.vertical, 3)
             }
             .scrollIndicators(.never)
@@ -281,37 +305,48 @@ struct HistoryView: View {
         .frame(maxHeight: .infinity)
     }
 
-    private func compactCard(_ clip: Clip) -> some View {
+    private func compactRow(_ clip: Clip, index: Int) -> some View {
         let active = selected?.id == clip.id
-        let shape = RoundedRectangle(cornerRadius: 13)
+        let shape = RoundedRectangle(cornerRadius: 8)
         return Button {
             selection = clip.id
             focus = .cards
         } label: {
-            VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 9) {
                 Image(systemName: clip.kind.icon)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(active ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
                     .accessibilityHidden(true)
                 if clip.kind == .image {
                     ImagePreview(id: clip.id) { try? store.payload(for: clip).imageData }
-                        .frame(maxWidth: .infinity, maxHeight: 24, alignment: .leading)
+                        .frame(width: 34, height: 23)
                         .clipShape(RoundedRectangle(cornerRadius: 4))
+                    Spacer(minLength: 0)
                 } else {
-                    Text(clip.title)
-                        .font(.system(size: 11, weight: active ? .semibold : .medium))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: clip.title)
+                        .font(.system(size: 13, weight: active ? .semibold : .regular))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if clip.pinned {
+                    Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 8)
-            .frame(width: 96, height: 51, alignment: .leading)
-            .background(active ? Color.primary.opacity(0.105) : .clear, in: shape)
+            .padding(.horizontal, 9)
+            .frame(height: CompactMenuMetrics.rowHeight)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(active ? 0.13 : hovered == clip.id ? 0.055 : 0), in: shape)
             .contentShape(shape)
         }
         .buttonStyle(PressStyle())
         .simultaneousGesture(TapGesture(count: 2).onEnded { perform(clip, hasTarget) })
+        .onHover { inside in
+            if inside { hovered = clip.id }
+            else if hovered == clip.id { hovered = nil }
+            preview(clip, index, inside)
+        }
         .contextMenu { clipActions(clip) }
         .accessibilityLabel("\(clip.kind.cardLabel), \(clip.title)")
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -639,7 +674,8 @@ private struct PanelSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         if compact, !reduceTransparency, #available(macOS 26.0, *) {
-            content.glassEffect(.regular, in: .rect(cornerRadius: 23))
+            content.glassEffect(.regular.tint(Color(nsColor: .windowBackgroundColor).opacity(0.48)),
+                                in: .rect(cornerRadius: 17))
         } else {
             content.background {
                 ShelfMaterial().allowsHitTesting(false).accessibilityHidden(true)

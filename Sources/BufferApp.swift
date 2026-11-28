@@ -59,6 +59,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var pauseItem: NSMenuItem!
     private var window: HistoryWindow?
+    private let hoverPreview = HoverPreview()
     private var toast: NSPanel?
     private let accessLog = Logger(subsystem: "local.srez.clipboard", category: "access")
     private var target: NSRunningApplication?
@@ -172,7 +173,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         if let panel = window, panel.isVisible, panel.attachedSheet == nil, NSApp.modalWindow == nil,
            let front = NSWorkspace.shared.frontmostApplication,
            front.processIdentifier != getpid(), front.processIdentifier != target?.processIdentifier {
-            panel.orderOut(nil)
+            hideHistory()
         }
     }
 
@@ -226,7 +227,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         if let window {
             panel = window
         } else {
-            panel = HistoryWindow(contentRect: NSRect(x: 0, y: 0, width: 502, height: 72),
+            panel = HistoryWindow(contentRect: NSRect(x: 0, y: 0, width: CompactMenuMetrics.width,
+                                                           height: CompactMenuMetrics.height(for: store.entries.count)),
                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.title = "Буфер"
             panel.isReleasedWhenClosed = false
@@ -242,12 +244,15 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         let root = HistoryView(store: store, keys: panel.keys, initialMode: mode, resize: { [weak self] mode in
             self?.resizePanel(to: mode)
+        }, preview: { [weak self, weak panel] clip, row, inside in
+            guard let self, let panel, let placement = self.placement else { return }
+            self.hoverPreview.hover(clip, row: row, inside: inside, menu: panel, placement: placement)
         }, perform: { [weak self] clip, paste in
             self?.use(clip, paste: paste)
         }, close: { [weak self] in self?.hideHistory() }, destination: target?.localizedName,
            destinationIcon: target?.icon, hotkeyLabel: hotkeyLabel)
         panel.contentView = NSHostingView(rootView: root)
-        if let frame = placement?.frame(for: mode) {
+        if let frame = placement?.frame(for: mode, entries: store.entries.count) {
             panel.setFrame(frame, display: false)
         }
         panel.orderFrontRegardless()
@@ -255,9 +260,12 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func resizePanel(to mode: PanelMode) {
-        guard self.mode != mode, let window, let frame = placement?.frame(for: mode) else { return }
+        guard let window, let frame = placement?.frame(for: mode, entries: store.entries.count) else { return }
+        let switchingMode = self.mode != mode
+        guard switchingMode || window.frame.integral != frame.integral else { return }
         self.mode = mode
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        hoverPreview.dismiss()
+        if !switchingMode || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             window.setFrame(frame, display: true)
         } else {
             NSAnimationContext.runAnimationGroup { context in
@@ -269,6 +277,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func hideHistory() {
+        hoverPreview.dismiss()
         window?.orderOut(nil)
     }
 
@@ -339,7 +348,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.regularMaterial, in: Capsule())
 
-        let compact = placement.frame(for: .compact)
+        let compact = placement.frame(for: .compact, entries: store.entries.count)
         let width: CGFloat = needsAccess ? 286 : 160
         let frame = CGRect(x: compact.midX - width / 2, y: compact.midY - 18, width: width, height: 36)
         let overlay = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
@@ -399,9 +408,9 @@ final class AppController: NSObject, NSApplicationDelegate {
 extension AppController: NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         guard let panel = notification.object as? HistoryWindow else { return }
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
             if panel.isVisible, !panel.isKeyWindow, panel.attachedSheet == nil, NSApp.modalWindow == nil {
-                panel.orderOut(nil)
+                self?.hideHistory()
             }
         }
     }

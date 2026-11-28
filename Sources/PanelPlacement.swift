@@ -5,29 +5,62 @@ enum PanelMode: Equatable {
     case compact, history
 }
 
+enum CompactMenuMetrics {
+    static let width: CGFloat = 274
+    static let rowHeight: CGFloat = 31
+    static let rowSpacing: CGFloat = 2
+    static let padding: CGFloat = 7
+    static let footerHeight: CGFloat = 30
+    static let footerSpacing: CGFloat = 4
+    static let maxRows = 4
+
+    static func height(for entries: Int) -> CGFloat {
+        let rows = CGFloat(min(max(entries, 1), maxRows))
+        return 2 * padding + rows * rowHeight + (rows - 1) * rowSpacing + footerHeight + 2 * footerSpacing + 1
+    }
+}
+
 struct PanelPlacement {
     let anchor: CGRect
     let visibleFrame: CGRect
 
-    func frame(for mode: PanelMode) -> CGRect {
+    func frame(for mode: PanelMode, entries: Int) -> CGRect {
         let inset: CGFloat = 12
+        let available = visibleFrame.insetBy(dx: inset, dy: inset)
         if mode == .history {
-            return CGRect(x: visibleFrame.minX + inset, y: visibleFrame.minY + inset,
-                          width: visibleFrame.width - 2 * inset, height: min(270, visibleFrame.height - 2 * inset))
+            return CGRect(x: available.minX, y: available.minY, width: available.width, height: min(270, available.height))
         }
 
-        let width = min(502, visibleFrame.width - 2 * inset)
-        let height = min(72, visibleFrame.height - 2 * inset)
-        let gap: CGFloat = 9
-        let x = min(max(anchor.midX - width / 2, visibleFrame.minX + inset),
-                    visibleFrame.maxX - width - inset)
-        let above = anchor.maxY + gap
-        let below = anchor.minY - height - gap
-        let fitsAbove = above + height <= visibleFrame.maxY - inset
-        let fitsBelow = below >= visibleFrame.minY + inset
-        let preferred = fitsAbove || !fitsBelow ? above : below
-        let y = min(max(preferred, visibleFrame.minY + inset), visibleFrame.maxY - height - inset)
-        return CGRect(x: x, y: y, width: width, height: height)
+        let size = CGSize(width: min(CompactMenuMetrics.width, available.width),
+                          height: min(CompactMenuMetrics.height(for: entries), available.height))
+        return beside(anchor, top: anchor.midY + size.height / 2, size: size, gap: 12, in: available)
+    }
+
+    func previewFrame(beside menu: CGRect, row: Int, size: CGSize) -> CGRect {
+        let available = visibleFrame.insetBy(dx: 12, dy: 12)
+        let rowTop = menu.maxY - CompactMenuMetrics.padding
+            - CGFloat(row) * (CompactMenuMetrics.rowHeight + CompactMenuMetrics.rowSpacing)
+        let size = CGSize(width: min(size.width, available.width), height: min(size.height, available.height))
+        return beside(menu, top: rowTop + 5, size: size, gap: 5, in: available)
+    }
+
+    private func beside(_ rect: CGRect, top: CGFloat, size: CGSize, gap: CGFloat, in available: CGRect) -> CGRect {
+        let right = rect.maxX + gap
+        let left = rect.minX - gap - size.width
+        let y = min(max(top - size.height, available.minY), available.maxY - size.height)
+        if right + size.width <= available.maxX {
+            return CGRect(origin: CGPoint(x: max(available.minX, right), y: y), size: size)
+        }
+        if left >= available.minX {
+            return CGRect(origin: CGPoint(x: min(left, available.maxX - size.width), y: y), size: size)
+        }
+
+        let x = min(max(rect.midX - size.width / 2, available.minX), available.maxX - size.width)
+        let above = rect.maxY + gap
+        let below = rect.minY - gap - size.height
+        let avoidOverlap = above + size.height <= available.maxY ? above : below
+        return CGRect(origin: CGPoint(x: x, y: min(max(avoidOverlap, available.minY), available.maxY - size.height)),
+                      size: size)
     }
 
     @MainActor
