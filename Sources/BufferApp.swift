@@ -5,7 +5,7 @@ import Combine
 import SwiftUI
 
 enum HistoryKey {
-    case move(Int), tab(Int), paste, copy, search, settings, dismiss
+    case move(Int), tab(Int), paste, copy, search, settings, dismiss, showHistory
 }
 
 final class HistoryWindow: NSPanel {
@@ -59,6 +59,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var pauseItem: NSMenuItem!
     private var window: HistoryWindow?
     private var target: NSRunningApplication?
+    private var placement: PanelPlacement?
+    private var mode: PanelMode = .compact
     private var lastExternalApp: NSRunningApplication?
     private var timer: Timer?
     private var hotkey: EventHotKeyRef?
@@ -81,11 +83,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         )
         timer = Timer(timeInterval: 0.25, target: self, selector: #selector(poll), userInfo: nil, repeats: true)
         if let timer { RunLoop.main.add(timer, forMode: .common) }
-        showHistory()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showHistory()
+        openHistory()
         return false
     }
 
@@ -112,10 +113,12 @@ final class AppController: NSObject, NSApplicationDelegate {
         statusItem.button?.image = NSImage(systemSymbolName: "clipboard", accessibilityDescription: "Буфер")
         statusItem.button?.toolTip = "Буфер — история буфера обмена"
         let menu = NSMenu()
-        let history = menu.addItem(withTitle: "Открыть историю", action: #selector(toggleHistory), keyEquivalent: "")
+        let history = menu.addItem(withTitle: "Открыть историю", action: #selector(openHistory), keyEquivalent: "")
         history.target = self
+        let compact = menu.addItem(withTitle: "Показать облачко", action: #selector(toggleHistory), keyEquivalent: "")
+        compact.target = self
         if let hotkeyLabel {
-            history.title += "    \(hotkeyLabel)"
+            compact.title += "    \(hotkeyLabel)"
         } else {
             let unavailable = menu.addItem(withTitle: "Глобальная клавиша занята", action: nil, keyEquivalent: "")
             unavailable.isEnabled = false
@@ -157,6 +160,11 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     @objc private func applicationActivated() {
         rememberFrontmost()
+        if let panel = window, panel.isVisible, panel.attachedSheet == nil, NSApp.modalWindow == nil,
+           let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != getpid(), front.processIdentifier != target?.processIdentifier {
+            panel.orderOut(nil)
+        }
     }
 
     @objc private func poll() {
@@ -175,104 +183,151 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationDidResignActive(_ notification: Notification) {
-        if window?.attachedSheet == nil && NSApp.modalWindow == nil { window?.orderOut(nil) }
-    }
-
     @objc private func togglePause() {
         store.setPaused(!store.paused)
         poll()
     }
 
     @objc private func toggleHistory() {
-        if window?.isKeyWindow == true {
+        if window?.isVisible == true {
             hideHistory()
         } else {
-            showHistory()
+            showPanel(.compact)
         }
     }
 
-    private func showHistory() {
-        if window?.isKeyWindow == true { return }
+    @objc private func openHistory() {
+        if let window, window.isVisible {
+            window.keys.send(.showHistory)
+        } else {
+            showPanel(.history)
+        }
+    }
+
+    private func showPanel(_ mode: PanelMode) {
         rememberFrontmost()
         poll()
         target = lastExternalApp.flatMap { $0.isTerminated ? nil : $0 }
+        placement = PanelPlacement.current(in: target)
+        self.mode = mode
 
         let panel: HistoryWindow
         if let window {
             panel = window
         } else {
-            panel = HistoryWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 240),
-                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            panel = HistoryWindow(contentRect: NSRect(x: 0, y: 0, width: 482, height: 122),
+                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.title = "Буфер"
             panel.isReleasedWhenClosed = false
             panel.backgroundColor = .clear
             panel.isOpaque = false
-            panel.hasShadow = false
+            panel.hasShadow = true
+            panel.hidesOnDeactivate = false
             panel.animationBehavior = .none
             panel.level = .floating
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+            panel.delegate = self
             window = panel
         }
-        let root = HistoryView(store: store, keys: panel.keys, perform: { [weak self] clip, paste in
+        let root = HistoryView(store: store, keys: panel.keys, initialMode: mode, resize: { [weak self] mode in
+            self?.resizePanel(to: mode)
+        }, perform: { [weak self] clip, paste in
             self?.use(clip, paste: paste)
         }, close: { [weak self] in self?.hideHistory() }, destination: target?.localizedName,
            destinationIcon: target?.icon, hotkeyLabel: hotkeyLabel)
         panel.contentView = NSHostingView(rootView: root)
-        if let frame = (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame {
-            let width = min(1040, frame.width - 32)
-            let height: CGFloat = 240
-            panel.setFrame(NSRect(x: frame.midX - width / 2, y: frame.minY + 16,
-                                  width: width, height: height), display: false)
+        if let frame = placement?.frame(for: mode) {
+            panel.setFrame(frame, display: false)
         }
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontRegardless()
+        panel.makeKey()
+    }
+
+    private func resizePanel(to mode: PanelMode) {
+        guard self.mode != mode, let window, let frame = placement?.frame(for: mode) else { return }
+        self.mode = mode
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            window.setFrame(frame, display: true)
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.19
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                window.animator().setFrame(frame, display: true)
+            }
+        }
     }
 
     private func hideHistory() {
         window?.orderOut(nil)
-        _ = target?.activate(options: [])
     }
 
     private func use(_ clip: Clip, paste: Bool) {
         guard store.copy(clip) else { return }
-        guard paste, let target, !target.isTerminated else {
-            hideHistory()
-            return
-        }
-        guard AXIsProcessTrusted() else {
-            let alert = NSAlert()
-            alert.messageText = "Элемент скопирован"
-            alert.informativeText = "Вставьте его вручную через ⌘V. Для автоматической вставки разрешите приложению «Буфер» доступ в разделе «Конфиденциальность и безопасность → Универсальный доступ»."
-            alert.addButton(withTitle: "OK")
-            alert.addButton(withTitle: "Открыть настройки")
-            let response = alert.runModal()
-            hideHistory()
-            if response == .alertSecondButtonReturn {
-                let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-                _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
-            }
-            return
-        }
         hideHistory()
-        pasteWhenActive(in: target, attempts: 15, changeCount: NSPasteboard.general.changeCount)
+        guard paste, let target, !target.isTerminated else { return }
+        guard CGPreflightPostEventAccess() else {
+            showPastePermission()
+            return
+        }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() {
+            NSApp.yieldActivation(to: target)
+            _ = target.activate(options: [])
+        }
+        pasteWhenActive(in: target, attempts: 14, changeCount: NSPasteboard.general.changeCount)
+    }
+
+    private func showPastePermission() {
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.messageText = "Элемент скопирован"
+        alert.informativeText = "Вставьте его через ⌘V. Для автоматической вставки macOS должна разрешить именно запущенной копии «Буфера» управление компьютером. Если приложение уже есть в «Универсальном доступе», выберите там новую копию из папки «Программы»."
+        alert.addButton(withTitle: "Открыть настройки")
+        alert.addButton(withTitle: "Готово")
+        if alert.runModal() == .alertFirstButtonReturn {
+            let trustPrompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+            if !AXIsProcessTrustedWithOptions([trustPrompt: true] as CFDictionary) { return }
+            _ = CGRequestPostEventAccess()
+            if let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(settings)
+            }
+        } else if let target, !target.isTerminated {
+            NSApp.yieldActivation(to: target)
+            _ = target.activate(options: [])
+        }
     }
 
     private func pasteWhenActive(in target: NSRunningApplication, attempts: Int, changeCount: Int) {
         guard attempts > 0, !target.isTerminated else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) { [weak self] in
-            guard NSPasteboard.general.changeCount == changeCount else { return }
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else {
-                self?.pasteWhenActive(in: target, attempts: attempts - 1, changeCount: changeCount)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) { [weak self] in
+            guard let self, !target.isTerminated, !self.windowIsOpen,
+                  NSPasteboard.general.changeCount == changeCount else { return }
+            let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            guard foreground == target.processIdentifier else {
+                if foreground == nil || foreground == getpid() {
+                    self.pasteWhenActive(in: target, attempts: attempts - 1, changeCount: changeCount)
+                }
                 return
             }
-            let source = CGEventSource(stateID: .privateState)
+            let source = CGEventSource(stateID: .combinedSessionState)
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { return }
             down.flags = .maskCommand
             up.flags = .maskCommand
-            down.postToPid(target.processIdentifier)
-            up.postToPid(target.processIdentifier)
+            down.post(tap: .cgSessionEventTap)
+            up.post(tap: .cgSessionEventTap)
+        }
+    }
+
+    private var windowIsOpen: Bool { window?.isVisible == true }
+}
+
+extension AppController: NSWindowDelegate {
+    func windowDidResignKey(_ notification: Notification) {
+        guard let panel = notification.object as? HistoryWindow else { return }
+        DispatchQueue.main.async {
+            if panel.isVisible, !panel.isKeyWindow, panel.attachedSheet == nil, NSApp.modalWindow == nil {
+                panel.orderOut(nil)
+            }
         }
     }
 }
