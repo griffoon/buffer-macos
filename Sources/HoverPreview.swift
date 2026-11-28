@@ -89,13 +89,13 @@ final class HoverPreview {
             preview.isReleasedWhenClosed = false
             preview.backgroundColor = .clear
             preview.isOpaque = false
-            preview.hasShadow = true
+            preview.hasShadow = false
             preview.hidesOnDeactivate = false
             preview.level = .floating
             preview.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             panel = preview
         }
-        preview.contentView = NSHostingView(rootView: root)
+        preview.hostRounded(root, radius: PanelCorners.compact)
         preview.setFrame(frame, display: false)
         preview.orderFrontRegardless()
     }
@@ -120,11 +120,11 @@ private struct PreviewText: View {
 
         if !reduceTransparency, #available(macOS 26.0, *) {
             content
-                .clipShape(RoundedRectangle(cornerRadius: 17))
+                .clipShape(RoundedRectangle(cornerRadius: PanelCorners.compact))
                 .glassEffect(.regular.tint(Color(nsColor: .windowBackgroundColor).opacity(0.75)),
-                             in: .rect(cornerRadius: 17))
+                             in: .rect(cornerRadius: PanelCorners.compact))
         } else {
-            content.background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 17))
+            content.background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: PanelCorners.compact))
         }
     }
 }

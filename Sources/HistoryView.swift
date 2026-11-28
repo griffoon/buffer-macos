@@ -673,15 +673,16 @@ private struct PanelSurface: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
+        let radius = compact ? PanelCorners.compact : PanelCorners.history
         if compact, !reduceTransparency, #available(macOS 26.0, *) {
             content.glassEffect(.regular.tint(Color(nsColor: .windowBackgroundColor).opacity(0.48)),
-                                in: .rect(cornerRadius: 17))
+                                in: .rect(cornerRadius: radius))
         } else {
             content.background {
-                ShelfMaterial().allowsHitTesting(false).accessibilityHidden(true)
+                ShelfMaterial(radius: radius).allowsHitTesting(false).accessibilityHidden(true)
             }
             .overlay {
-                RoundedRectangle(cornerRadius: ShelfMaterial.radius)
+                RoundedRectangle(cornerRadius: radius)
                     .strokeBorder(Color.primary.opacity(0.12))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -691,7 +692,7 @@ private struct PanelSurface: ViewModifier {
 }
 
 private struct ShelfMaterial: NSViewRepresentable {
-    static let radius: CGFloat = 22
+    let radius: CGFloat
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
@@ -699,13 +700,15 @@ private struct ShelfMaterial: NSViewRepresentable {
         view.blendingMode = .behindWindow
         view.state = .active
         view.wantsLayer = true
-        view.layer?.cornerRadius = Self.radius
+        view.layer?.cornerRadius = radius
         view.layer?.cornerCurve = .continuous
         view.layer?.masksToBounds = true
         return view
     }
 
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.layer?.cornerRadius = radius
+    }
 }
 
 private struct PressStyle: ButtonStyle {

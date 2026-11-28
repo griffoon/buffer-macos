@@ -9,6 +9,27 @@ enum HistoryKey {
     case move(Int), tab(Int), paste, copy, search, settings, dismiss, showHistory
 }
 
+enum PanelCorners {
+    static let compact: CGFloat = 17
+    static let history: CGFloat = 22
+}
+
+extension NSWindow {
+    func hostRounded<Content: View>(_ root: Content, radius: CGFloat) {
+        let container = NSView(frame: contentView?.bounds ?? contentLayoutRect)
+        container.wantsLayer = true
+        container.layer?.cornerCurve = .continuous
+        container.layer?.cornerRadius = radius
+        container.layer?.masksToBounds = true
+
+        let hosted = NSHostingView(rootView: root)
+        hosted.frame = container.bounds
+        hosted.autoresizingMask = [.width, .height]
+        container.addSubview(hosted)
+        contentView = container
+    }
+}
+
 final class HistoryWindow: NSPanel {
     let keys = PassthroughSubject<HistoryKey, Never>()
 
@@ -234,7 +255,6 @@ final class AppController: NSObject, NSApplicationDelegate {
             panel.isReleasedWhenClosed = false
             panel.backgroundColor = .clear
             panel.isOpaque = false
-            panel.hasShadow = true
             panel.hidesOnDeactivate = false
             panel.animationBehavior = .none
             panel.level = .floating
@@ -251,7 +271,8 @@ final class AppController: NSObject, NSApplicationDelegate {
             self?.use(clip, paste: paste)
         }, close: { [weak self] in self?.hideHistory() }, destination: target?.localizedName,
            destinationIcon: target?.icon, hotkeyLabel: hotkeyLabel)
-        panel.contentView = NSHostingView(rootView: root)
+        panel.hostRounded(root, radius: mode == .compact ? PanelCorners.compact : PanelCorners.history)
+        panel.hasShadow = mode == .history
         if let frame = placement?.frame(for: mode, entries: store.entries.count) {
             panel.setFrame(frame, display: false)
         }
@@ -265,6 +286,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         guard switchingMode || window.frame.integral != frame.integral else { return }
         self.mode = mode
         hoverPreview.dismiss()
+        window.contentView?.layer?.cornerRadius = mode == .compact ? PanelCorners.compact : PanelCorners.history
+        window.hasShadow = mode == .history
         if !switchingMode || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             window.setFrame(frame, display: true)
         } else {
