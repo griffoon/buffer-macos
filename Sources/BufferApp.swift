@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import Combine
+import OSLog
 import SwiftUI
 
 enum HistoryKey {
@@ -58,6 +59,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var pauseItem: NSMenuItem!
     private var window: HistoryWindow?
+    private var toast: NSPanel?
+    private let accessLog = Logger(subsystem: "local.srez.clipboard", category: "access")
     private var target: NSRunningApplication?
     private var placement: PanelPlacement?
     private var mode: PanelMode = .compact
@@ -71,6 +74,9 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        if openInstalledCopy() { return }
+
+        reportAccess()
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         // Preserve the history directory used before the app was renamed.
         store = ClipboardStore(directory: support.appendingPathComponent("Srez", isDirectory: true))
@@ -86,6 +92,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard store != nil else { return false }
         openHistory()
         return false
     }
@@ -126,6 +133,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         pauseItem = menu.addItem(withTitle: "Приостановить запись", action: #selector(togglePause), keyEquivalent: "")
         pauseItem.target = self
         menu.addItem(NSMenuItem.separator())
+        let access = menu.addItem(withTitle: "Универсальный доступ…", action: #selector(openAccessSettings), keyEquivalent: "")
+        access.target = self
         let quit = menu.addItem(withTitle: "Выйти из Буфера", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         statusItem.menu = menu
@@ -207,6 +216,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func showPanel(_ mode: PanelMode) {
         rememberFrontmost()
         poll()
+        toast?.orderOut(nil)
+        toast = nil
         target = lastExternalApp.flatMap { $0.isTerminated ? nil : $0 }
         placement = PanelPlacement.current(in: target)
         self.mode = mode
@@ -215,7 +226,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         if let window {
             panel = window
         } else {
-            panel = HistoryWindow(contentRect: NSRect(x: 0, y: 0, width: 482, height: 122),
+            panel = HistoryWindow(contentRect: NSRect(x: 0, y: 0, width: 502, height: 72),
                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.title = "Буфер"
             panel.isReleasedWhenClosed = false
@@ -265,10 +276,6 @@ final class AppController: NSObject, NSApplicationDelegate {
         guard store.copy(clip) else { return }
         hideHistory()
         guard paste, let target, !target.isTerminated else { return }
-        guard CGPreflightPostEventAccess() else {
-            showPastePermission()
-            return
-        }
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() {
             NSApp.yieldActivation(to: target)
             _ = target.activate(options: [])
@@ -276,23 +283,79 @@ final class AppController: NSObject, NSApplicationDelegate {
         pasteWhenActive(in: target, attempts: 14, changeCount: NSPasteboard.general.changeCount)
     }
 
-    private func showPastePermission() {
-        NSApp.activate()
-        let alert = NSAlert()
-        alert.messageText = "Элемент скопирован"
-        alert.informativeText = "Вставьте его через ⌘V. Для автоматической вставки macOS должна разрешить именно запущенной копии «Буфера» управление компьютером. Если приложение уже есть в «Универсальном доступе», выберите там новую копию из папки «Программы»."
-        alert.addButton(withTitle: "Открыть настройки")
-        alert.addButton(withTitle: "Готово")
-        if alert.runModal() == .alertFirstButtonReturn {
-            let trustPrompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-            if !AXIsProcessTrustedWithOptions([trustPrompt: true] as CFDictionary) { return }
-            _ = CGRequestPostEventAccess()
-            if let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                NSWorkspace.shared.open(settings)
+    private func openInstalledCopy() -> Bool {
+        let current = Bundle.main.bundleURL.resolvingSymlinksInPath()
+        let installed = URL(fileURLWithPath: "/Applications/Буфер.app", isDirectory: true).resolvingSymlinksInPath()
+        guard current != installed, let id = Bundle.main.bundleIdentifier,
+              Bundle(url: installed)?.bundleIdentifier == id else { return false }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+        if running.contains(where: { $0.bundleURL?.resolvingSymlinksInPath() == installed }) {
+            NSApp.terminate(nil)
+        } else {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            configuration.activates = false
+            NSWorkspace.shared.openApplication(at: installed, configuration: configuration) { _, error in
+                DispatchQueue.main.async {
+                    if let error {
+                        self.accessLog.error("Could not start installed copy: \(error.localizedDescription, privacy: .public)")
+                    }
+                    NSApp.terminate(nil)
+                }
             }
-        } else if let target, !target.isTerminated {
-            NSApp.yieldActivation(to: target)
-            _ = target.activate(options: [])
+        }
+        return true
+    }
+
+    private func reportAccess() {
+        let accessibility = AXIsProcessTrusted()
+        let postEvents = CGPreflightPostEventAccess()
+        accessLog.notice("Permission check: accessibility=\(accessibility, privacy: .public), postEvents=\(postEvents, privacy: .public), path=\(Bundle.main.bundleURL.path, privacy: .public)")
+    }
+
+    @objc private func openAccessSettings() {
+        reportAccess()
+        toast?.orderOut(nil)
+        toast = nil
+        if let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(settings)
+        }
+    }
+
+    private func showCopyStatus(needsAccess: Bool) {
+        guard let placement else { return }
+        toast?.orderOut(nil)
+        let label = HStack(spacing: 9) {
+            Image(systemName: "doc.on.doc").accessibilityHidden(true)
+            Text("Скопировано · ⌘V")
+            if needsAccess {
+                Button("Настройки доступа", action: openAccessSettings)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .font(.system(size: 12, weight: .medium))
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.regularMaterial, in: Capsule())
+
+        let compact = placement.frame(for: .compact)
+        let width: CGFloat = needsAccess ? 286 : 160
+        let frame = CGRect(x: compact.midX - width / 2, y: compact.midY - 18, width: width, height: 36)
+        let overlay = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                              backing: .buffered, defer: false)
+        overlay.backgroundColor = .clear
+        overlay.isOpaque = false
+        overlay.level = .floating
+        overlay.hasShadow = true
+        overlay.isReleasedWhenClosed = false
+        overlay.contentView = NSHostingView(rootView: label)
+        overlay.orderFrontRegardless()
+        toast = overlay
+        DispatchQueue.main.asyncAfter(deadline: .now() + (needsAccess ? 6 : 2.5)) { [weak self, weak overlay] in
+            guard let self, let overlay, self.toast === overlay else { return }
+            overlay.orderOut(nil)
+            self.toast = nil
         }
     }
 
@@ -306,6 +369,18 @@ final class AppController: NSObject, NSApplicationDelegate {
                 if foreground == nil || foreground == getpid() {
                     self.pasteWhenActive(in: target, attempts: attempts - 1, changeCount: changeCount)
                 }
+                return
+            }
+            let trusted = AXIsProcessTrusted()
+            let isCurrent = {
+                NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier
+                    && NSPasteboard.general.changeCount == changeCount && !self.windowIsOpen
+            }
+            if trusted, EditorAccess.pasteFromMenu(in: target.processIdentifier, isCurrent: isCurrent) { return }
+            guard isCurrent() else { return }
+            guard CGPreflightPostEventAccess() else {
+                self.reportAccess()
+                self.showCopyStatus(needsAccess: !trusted)
                 return
             }
             let source = CGEventSource(stateID: .combinedSessionState)

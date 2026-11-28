@@ -79,17 +79,7 @@ struct HistoryView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            ShelfMaterial()
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: ShelfMaterial.radius)
-                .strokeBorder(Color.primary.opacity(0.12))
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
+        .modifier(PanelSurface(compact: mode == .compact))
         .foregroundStyle(.primary)
         .defaultFocus($focus, .cards, priority: .userInitiated)
         .task {
@@ -120,33 +110,34 @@ struct HistoryView: View {
     }
 
     private var compactPanel: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Label("Буфер", systemImage: "clipboard")
-                    .labelStyle(CompactLabel())
-                    .font(.system(size: 13, weight: .semibold))
-                if store.paused {
-                    Image(systemName: "pause.circle").foregroundStyle(.secondary).help("Запись на паузе")
+        HStack(spacing: 8) {
+            Group {
+                if results.isEmpty {
+                    Text(emptyMessage)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    resultList
                 }
-                Spacer()
+            }
+            .frame(maxHeight: .infinity)
+            .focusable(interactions: .edit)
+            .focused($focus, equals: .cards)
+            .focusEffectDisabled()
+
+            Divider().frame(height: 29)
+            HStack(spacing: 0) {
                 if let selected {
                     iconButton(hasTarget ? "Вставить" : "Копировать",
                                symbol: hasTarget ? "return" : "doc.on.doc") { perform(selected, hasTarget) }
                 }
                 iconButton("Показать историю", symbol: "arrow.up.left.and.arrow.down.right") { switchMode(to: .history) }
             }
-            .padding(.leading, 3)
-
-            Group {
-                if results.isEmpty { emptyState } else { resultList }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .focusable(interactions: .edit)
-            .focused($focus, equals: .cards)
-            .focusEffectDisabled()
+            .fixedSize()
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
     }
 
     private var expandedPanel: some View {
@@ -267,7 +258,7 @@ struct HistoryView: View {
     private var resultList: some View {
         ScrollViewReader { scroller in
             ScrollView(.horizontal) {
-                LazyHStack(spacing: mode == .compact ? 7 : 11) {
+                LazyHStack(spacing: mode == .compact ? 4 : 11) {
                     ForEach(results) { clip in
                         Group {
                             if mode == .compact { compactCard(clip) } else { resultCard(clip) }
@@ -275,7 +266,7 @@ struct HistoryView: View {
                         .id(clip.id)
                     }
                 }
-                .padding(.horizontal, 3)
+                .padding(.horizontal, mode == .compact ? 0 : 3)
                 .padding(.vertical, 3)
             }
             .scrollIndicators(.never)
@@ -292,40 +283,37 @@ struct HistoryView: View {
 
     private func compactCard(_ clip: Clip) -> some View {
         let active = selected?.id == clip.id
-        let shape = RoundedRectangle(cornerRadius: 10)
+        let shape = RoundedRectangle(cornerRadius: 13)
         return Button {
             selection = clip.id
             focus = .cards
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Label(clip.kind.cardLabel, systemImage: clip.kind.icon)
-                    .labelStyle(CompactLabel())
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Image(systemName: clip.kind.icon)
+                    .font(.system(size: 11, weight: .medium))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(active ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+                    .accessibilityHidden(true)
                 if clip.kind == .image {
                     ImagePreview(id: clip.id) { try? store.payload(for: clip).imageData }
                         .frame(maxWidth: .infinity, maxHeight: 24, alignment: .leading)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
                 } else {
                     Text(clip.title)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 11, weight: active ? .semibold : .medium))
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .frame(width: 106, height: 55, alignment: .topLeading)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.88), in: shape)
-            .overlay {
-                shape.strokeBorder(active ? Color.accentColor : Color.primary.opacity(0.11),
-                                   lineWidth: active ? 1.5 : 1)
-            }
+            .frame(width: 96, height: 51, alignment: .leading)
+            .background(active ? Color.primary.opacity(0.105) : .clear, in: shape)
             .contentShape(shape)
         }
         .buttonStyle(PressStyle())
         .simultaneousGesture(TapGesture(count: 2).onEnded { perform(clip, hasTarget) })
         .contextMenu { clipActions(clip) }
-        .accessibilityLabel(clip.title)
+        .accessibilityLabel("\(clip.kind.cardLabel), \(clip.title)")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -341,7 +329,6 @@ struct HistoryView: View {
                     Image(systemName: clip.kind.icon)
                         .symbolRenderingMode(.hierarchical)
                         .frame(width: 15)
-                    Text(clip.kind.cardLabel)
                     Spacer(minLength: 0)
                     if clip.pinned { Image(systemName: "pin.fill") }
                 }
@@ -379,7 +366,7 @@ struct HistoryView: View {
         .buttonStyle(PressStyle(hover: true))
         .simultaneousGesture(TapGesture(count: 2).onEnded { perform(clip, hasTarget) })
         .contextMenu { clipActions(clip) }
-        .accessibilityLabel("\(clip.title), \(clip.source)")
+        .accessibilityLabel("\(clip.kind.cardLabel), \(clip.title), \(clip.source)")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -642,6 +629,27 @@ private struct GlassPill: ViewModifier {
             content.glassEffect(.clear.tint(Color(nsColor: .windowBackgroundColor).opacity(0.36)), in: .capsule)
         } else {
             content.background(.regularMaterial, in: Capsule())
+        }
+    }
+}
+
+private struct PanelSurface: ViewModifier {
+    let compact: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        if compact, !reduceTransparency, #available(macOS 26.0, *) {
+            content.glassEffect(.regular, in: .rect(cornerRadius: 23))
+        } else {
+            content.background {
+                ShelfMaterial().allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: ShelfMaterial.radius)
+                    .strokeBorder(Color.primary.opacity(0.12))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
     }
 }
