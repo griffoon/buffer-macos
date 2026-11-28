@@ -1,0 +1,606 @@
+import AppKit
+import Combine
+import ImageIO
+import SwiftUI
+
+private enum Filter: Hashable {
+    case history, pinned, kind(ClipKind)
+
+    var label: String {
+        switch self {
+        case .history: "Все"
+        case .pinned: "Закреплённое"
+        case .kind(let kind): kind.label
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .history: "square.grid.2x2"
+        case .pinned: "pin"
+        case .kind(let kind): kind.icon
+        }
+    }
+
+    func includes(_ clip: Clip) -> Bool {
+        switch self {
+        case .history: true
+        case .pinned: clip.pinned
+        case .kind(let kind): clip.kind == kind
+        }
+    }
+}
+
+struct HistoryView: View {
+    @ObservedObject var store: ClipboardStore
+    let keys: PassthroughSubject<HistoryKey, Never>
+    let perform: (Clip, Bool) -> Void
+    let close: () -> Void
+    let destination: String?
+    let destinationIcon: NSImage?
+    let hotkeyLabel: String?
+    @State private var filter = Filter.history
+    @State private var query = ""
+    @State private var selection: UUID?
+    @State private var showSettings = false
+    @State private var confirmingClear = false
+    @State private var clearAfterDismissal = false
+    @State private var presented = false
+    @FocusState private var focus: FocusTarget?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private enum FocusTarget: Hashable { case cards, search }
+    private var hasTarget: Bool { destination != nil }
+
+    private var results: [Clip] {
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        return store.entries.filter { clip in
+            filter.includes(clip) && words.allSatisfy { word in
+                [clip.title, clip.body, clip.source, clip.kind.label].contains {
+                    $0.localizedStandardContains(word)
+                }
+            }
+        }
+    }
+
+    private var selected: Clip? {
+        results.first { $0.id == selection } ?? results.first
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            toolbar
+            Group {
+                if results.isEmpty { emptyState } else { resultList }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .focusable(interactions: .edit)
+            .focused($focus, equals: .cards)
+            .focusEffectDisabled()
+            footer
+        }
+        .padding(.vertical, 3)
+        .foregroundStyle(.primary)
+        .opacity(reduceMotion || presented ? 1 : 0.86)
+        .offset(y: reduceMotion || presented ? 0 : 5)
+        .defaultFocus($focus, .cards, priority: .userInitiated)
+        .task {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            focus = .cards
+            withAnimation(.easeOut(duration: 0.15)) { presented = true }
+        }
+        .onChange(of: query) { selection = nil }
+        .onReceive(keys, perform: handleKey)
+        .onExitCommand(perform: close)
+        .sheet(isPresented: $showSettings, onDismiss: {
+            focus = .cards
+            if clearAfterDismissal {
+                clearAfterDismissal = false
+                confirmingClear = true
+            }
+        }) { settings }
+        .alert("Очистить историю?", isPresented: $confirmingClear) {
+            Button("Отмена", role: .cancel) {}
+            Button("Очистить", role: .destructive) { store.removeUnpinned() }
+        } message: {
+            Text("Закреплённые элементы сохранятся.")
+        }
+        .alert("Буфер", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
+            Button("OK") { store.error = nil }
+        } message: {
+            Text(store.error ?? "")
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            Label("Буфер", systemImage: "clipboard")
+                .font(.system(size: 13, weight: .semibold))
+                .labelStyle(CompactLabel())
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                .modifier(GlassPill())
+
+            ScrollView(.horizontal) {
+                HStack(spacing: 1) {
+                    navButton(.history)
+                    navButton(.pinned)
+                    ForEach(ClipKind.allCases, id: \.self) { navButton(.kind($0)) }
+                }
+                .padding(3)
+            }
+            .scrollIndicators(.hidden)
+            .fixedSize(horizontal: false, vertical: true)
+            .modifier(GlassPill())
+
+            searchBar
+                .frame(minWidth: 120, idealWidth: 210, maxWidth: 252)
+                .layoutPriority(1)
+
+            HStack(spacing: 0) {
+                iconButton("Настройки", symbol: "gearshape") { showSettings = true }
+                iconButton("Закрыть", symbol: "xmark", action: close)
+            }
+            .modifier(GlassPill())
+        }
+        .padding(.horizontal, 6)
+    }
+
+    private func navButton(_ destination: Filter) -> some View {
+        let active = filter == destination
+        return Button {
+            filter = destination
+            selection = nil
+            focus = .cards
+        } label: {
+            Label(destination.label, systemImage: destination.icon)
+                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                .labelStyle(CompactLabel())
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .foregroundStyle(active ? .primary : .secondary)
+                .background(active ? Color.primary.opacity(0.095) : .clear, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField("Поиск", text: $query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .focused($focus, equals: .search)
+                .accessibilityLabel("Поиск по истории")
+                .onSubmit { if let selected { perform(selected, hasTarget) } }
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Сбросить поиск")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .modifier(GlassPill())
+        .overlay {
+            if focus == .search {
+                Capsule().strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 1.5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func iconButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 33, height: 34)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressStyle())
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
+    private var resultList: some View {
+        ScrollViewReader { scroller in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 10) {
+                    ForEach(results) { clip in
+                        resultCard(clip).id(clip.id)
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 8)
+            }
+            .scrollIndicators(.never)
+            .defaultScrollAnchor(.leading)
+            .onChange(of: selection) {
+                if let selection { scroller.scrollTo(selection) }
+            }
+            .onChange(of: results.first?.id) {
+                if selection == nil, let id = results.first?.id { scroller.scrollTo(id, anchor: .leading) }
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func resultCard(_ clip: Clip) -> some View {
+        let active = selected?.id == clip.id
+        let shape = RoundedRectangle(cornerRadius: 17)
+        return Button {
+            selection = clip.id
+            focus = .cards
+        } label: {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 6) {
+                    Image(systemName: clip.kind.icon)
+                        .symbolRenderingMode(.hierarchical)
+                        .frame(width: 15)
+                    Text(clip.kind.cardLabel)
+                    Spacer(minLength: 0)
+                    if clip.pinned { Image(systemName: "pin.fill") }
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+                cardContent(clip)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .clipped()
+
+                HStack(spacing: 5) {
+                    if let bundleID = clip.bundleID, let icon = AppIcons.image(for: bundleID) {
+                        Image(nsImage: icon).resizable().frame(width: 15, height: 15)
+                            .accessibilityHidden(true)
+                    }
+                    Text(clip.source).lineLimit(1)
+                    Spacer(minLength: 2)
+                    Text(clip.date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
+                        .lineLimit(1)
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(height: 16)
+            }
+            .padding(12)
+            .frame(width: 180, height: 146)
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.93), in: shape)
+            .overlay {
+                shape.strokeBorder(active ? Color.accentColor : Color.primary.opacity(0.12),
+                                   lineWidth: active ? 2 : 1)
+            }
+            .shadow(color: .black.opacity(0.20), radius: 6, y: 3)
+            .contentShape(shape)
+        }
+        .buttonStyle(PressStyle(hover: true))
+        .simultaneousGesture(TapGesture(count: 2).onEnded { perform(clip, hasTarget) })
+        .contextMenu { clipActions(clip) }
+        .accessibilityLabel("\(clip.title), \(clip.source)")
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func cardContent(_ clip: Clip) -> some View {
+        switch clip.kind {
+        case .image:
+            ImagePreview(id: clip.id) { try? store.payload(for: clip).imageData }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        case .link:
+            VStack(alignment: .leading, spacing: 5) {
+                Text(clip.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                Text(clip.body).font(.system(size: 12)).foregroundStyle(.primary.opacity(0.75)).lineLimit(3)
+            }
+        case .file:
+            VStack(alignment: .leading, spacing: 5) {
+                Text(clip.title).font(.system(size: 14, weight: .semibold)).lineLimit(2)
+                if clip.body.contains("\n") {
+                    Text(clip.body).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(3)
+                }
+            }
+        case .text:
+            Text(clip.body.isEmpty ? clip.title : String(clip.body.prefix(450)))
+                .font(.system(size: 13))
+                .lineSpacing(2)
+                .lineLimit(4)
+        }
+    }
+
+    @ViewBuilder
+    private func clipActions(_ clip: Clip) -> some View {
+        Button("Копировать") { perform(clip, false) }
+        Button(clip.pinned ? "Открепить" : "Закрепить") { store.togglePin(clip) }
+        if let id = clip.bundleID, store.excludedApps[id] == nil {
+            Button("Исключить «\(clip.source)»") { store.exclude(clip) }
+        }
+        Divider()
+        Button("Удалить", role: .destructive) { store.remove(clip) }
+    }
+
+    private var emptyState: some View {
+        HStack(spacing: 8) {
+            Image(systemName: query.isEmpty ? (filter == .history ? "clipboard" : filter.icon) : "magnifyingglass")
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.secondary)
+            Text(emptyMessage)
+                .fontWeight(.medium)
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 15)
+        .frame(height: 36)
+        .modifier(GlassPill())
+    }
+
+    private var emptyMessage: String {
+        if !query.isEmpty { return "Ничего не найдено" }
+        if filter != .history { return "Здесь пока пусто" }
+        if store.paused { return "Запись истории приостановлена" }
+        return "Скопируйте что-нибудь, чтобы начать"
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            if let destination {
+                HStack(spacing: 7) {
+                    if let destinationIcon {
+                        Image(nsImage: destinationIcon)
+                            .resizable()
+                            .frame(width: 17, height: 17)
+                            .accessibilityHidden(true)
+                    }
+                    Text("Вставка в «\(destination)»")
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 11)
+                .frame(height: 33)
+                .modifier(GlassPill())
+            }
+            if store.paused {
+                Label("На паузе", systemImage: "pause.circle")
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 11)
+                    .frame(height: 33)
+                    .modifier(GlassPill())
+                    .fixedSize()
+            }
+            Spacer(minLength: 8)
+            if let selected {
+                HStack(spacing: 6) {
+                    Text("←  →")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .help("Выбрать карточку")
+                        .padding(.leading, 11)
+                    iconButton(selected.pinned ? "Открепить" : "Закрепить",
+                               symbol: selected.pinned ? "pin.fill" : "pin") {
+                        store.togglePin(selected)
+                    }
+                }
+                .modifier(GlassPill())
+                Button {
+                    perform(selected, hasTarget)
+                } label: {
+                    HStack(spacing: 7) {
+                        Text(hasTarget ? "Вставить" : "Копировать")
+                        Image(systemName: "return")
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 6)
+                }
+                .modifier(PrimaryActionStyle())
+                .fixedSize()
+            } else if let hotkeyLabel {
+                Text(hotkeyLabel)
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 11)
+                    .frame(height: 33)
+                    .modifier(GlassPill())
+                    .help("Открыть историю")
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 34)
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("Настройки").font(.title2.bold())
+                Spacer()
+                Button("Готово") { showSettings = false }.keyboardShortcut(.cancelAction)
+            }
+            Picker("Хранить историю", selection: Binding(get: { store.retention }, set: store.setRetention)) {
+                ForEach(Retention.allCases) { Text($0.label).tag($0) }
+            }
+            Text("Новый срок применяется сразу. Закреплённые записи хранятся бессрочно.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Toggle("Приостановить запись истории", isOn: Binding(get: { store.paused }, set: store.setPaused))
+            Divider()
+            Text("Исключённые приложения").font(.headline)
+            if store.excludedApps.isEmpty {
+                Text("Приложения можно исключить из меню сохранённой записи.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    ForEach(store.excludedApps.keys.sorted(), id: \.self) { id in
+                        HStack {
+                            Text(store.excludedApps[id] ?? id)
+                            Spacer()
+                            Button("Вернуть") { store.include(id) }
+                        }
+                        .padding(.vertical, 3)
+                    }
+                }
+                .frame(maxHeight: 160)
+            }
+            Divider()
+            Button("Очистить незакреплённую историю…", role: .destructive) {
+                clearAfterDismissal = true
+                showSettings = false
+            }
+        }
+        .padding(22)
+        .frame(width: 420)
+    }
+
+    private func handleKey(_ key: HistoryKey) {
+        switch key {
+        case .move(let step):
+            move(by: step)
+        case .tab(let step):
+            if focus == .search {
+                focus = .cards
+            } else {
+                move(by: step, wraps: true)
+            }
+        case .paste:
+            if let selected { perform(selected, hasTarget) }
+        case .copy:
+            if let selected { perform(selected, false) }
+        case .search:
+            focus = .search
+        case .settings:
+            showSettings = true
+        case .dismiss:
+            if focus == .search { focus = .cards } else { close() }
+        }
+    }
+
+    private func move(by step: Int, wraps: Bool = false) {
+        let clips = results
+        guard let selected, let index = clips.firstIndex(where: { $0.id == selected.id }) else { return }
+        let next = wraps ? (index + step + clips.count) % clips.count
+                         : min(clips.count - 1, max(0, index + step))
+        selection = clips[next].id
+    }
+}
+
+private struct ImagePreview: View {
+    let id: UUID
+    let load: () -> Data?
+    @State private var image: NSImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().scaledToFit()
+            } else {
+                Image(systemName: "photo").foregroundStyle(.secondary).accessibilityLabel("Предпросмотр недоступен")
+            }
+        }
+        .task(id: id) {
+            guard let data = load() else { return }
+            if let source = CGImageSourceCreateWithData(data as CFData, nil),
+               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                   kCGImageSourceCreateThumbnailFromImageAlways: true,
+                   kCGImageSourceCreateThumbnailWithTransform: true,
+                   kCGImageSourceThumbnailMaxPixelSize: 440
+               ] as CFDictionary) {
+                image = NSImage(cgImage: thumbnail, size: .zero)
+            } else {
+                image = NSImage(data: data)
+            }
+        }
+    }
+}
+
+
+private struct CompactLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon.symbolRenderingMode(.hierarchical)
+            configuration.title
+        }
+        .fixedSize()
+    }
+}
+
+private struct GlassPill: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content.background(Color(nsColor: .windowBackgroundColor), in: Capsule())
+        } else if #available(macOS 26.0, *) {
+            content.glassEffect(.clear.tint(Color(nsColor: .windowBackgroundColor).opacity(0.36)), in: .capsule)
+        } else {
+            content.background(.regularMaterial, in: Capsule())
+        }
+    }
+}
+
+private struct PrimaryActionStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.buttonStyle(.glassProminent).tint(.accentColor).controlSize(.regular)
+        } else {
+            content.buttonStyle(.borderedProminent).controlSize(.regular)
+        }
+    }
+}
+
+private struct PressStyle: ButtonStyle {
+    var hover = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .opacity(configuration.isPressed ? 0.84 : 1)
+            .modifier(CardHover(enabled: hover))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+private struct CardHover: ViewModifier {
+    let enabled: Bool
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                RoundedRectangle(cornerRadius: 17)
+                    .strokeBorder(Color.primary.opacity(hovering ? 0.20 : 0))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .onHover { if enabled { hovering = $0 } }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
+    }
+}
+
+private enum AppIcons {
+    static let cache = NSCache<NSString, NSImage>()
+
+    static func image(for bundleID: String) -> NSImage? {
+        let key = bundleID as NSString
+        if let icon = cache.object(forKey: key) { return icon }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        cache.setObject(icon, forKey: key)
+        return icon
+    }
+}
+
+private extension ClipKind {
+    var cardLabel: String {
+        switch self {
+        case .text: "Текст"
+        case .link: "Ссылка"
+        case .image: "Изображение"
+        case .file: "Файл"
+        }
+    }
+}
