@@ -3,6 +3,8 @@ import ApplicationServices
 import Carbon.HIToolbox
 
 enum EditorAccess {
+    private static let webAreaRole = "AXWebArea"
+
     enum Anchor {
         case caret(CGRect)
         case line(CGRect)
@@ -41,7 +43,8 @@ enum EditorAccess {
                 case .field(let rect): approximate = approximate ?? .field(rect)
                 case nil: break
                 }
-                guard let child = element(attribute(kAXFocusedUIElementAttribute, of: candidate)),
+                guard let child = element(attribute(kAXFocusedUIElementAttribute, of: candidate))
+                          ?? focusedDescendant(of: candidate, deadline: deadline),
                       !CFEqual(candidate, child) else { break }
                 candidate = child
             }
@@ -54,16 +57,49 @@ enum EditorAccess {
         return AXUIElementGetPid(element, &actual) == .success && actual == pid
     }
 
+    private static func focusedDescendant(of parent: AXUIElement, deadline: TimeInterval) -> AXUIElement? {
+        let containers = [kAXGroupRole, kAXScrollAreaRole, kAXWindowRole, webAreaRole]
+        guard let role = attribute(kAXRoleAttribute, of: parent) as? String, containers.contains(role) else { return nil }
+        var queue = visibleChildren(of: parent)
+        var index = 0
+        while index < queue.count, index < 12, ProcessInfo.processInfo.systemUptime < deadline {
+            let candidate = queue[index]
+            index += 1
+            AXUIElementSetMessagingTimeout(candidate, 0.025)
+            let metadata = attributes([kAXFocusedAttribute, kAXRoleAttribute], of: candidate)
+            if metadata[kAXFocusedAttribute] as? Bool == true { return candidate }
+            if queue.count < 12, let role = metadata[kAXRoleAttribute] as? String, containers.contains(role) {
+                queue.append(contentsOf: visibleChildren(of: candidate).prefix(12 - queue.count))
+            }
+        }
+        return nil
+    }
+
+    private static func visibleChildren(of parent: AXUIElement) -> [AXUIElement] {
+        var output: CFArray?
+        if AXUIElementCopyAttributeValues(parent, kAXVisibleChildrenAttribute as CFString, 0, 12, &output) == .success,
+           let children = output as? [AXUIElement], !children.isEmpty {
+            return children
+        }
+        output = nil
+        guard AXUIElementCopyAttributeValues(parent, kAXChildrenAttribute as CFString, 0, 12, &output) == .success
+        else { return [] }
+        return output as? [AXUIElement] ?? []
+    }
+
     private static func anchor(of field: AXUIElement) -> Anchor? {
         let names = [kAXSubroleAttribute, kAXRoleAttribute, kAXSelectedTextRangeAttribute,
                      kAXVisibleCharacterRangeAttribute, kAXInsertionPointLineNumberAttribute,
-                     kAXPositionAttribute, kAXSizeAttribute]
+                     kAXPositionAttribute, kAXSizeAttribute, "AXFrame"]
         let metadata = attributes(names, of: field)
         guard !metadata.isEmpty, metadata[kAXSubroleAttribute] as? String != kAXSecureTextFieldSubrole else { return nil }
 
         let role = metadata[kAXRoleAttribute] as? String
+        let editable = role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole
+        guard editable || role == webAreaRole || role == kAXGroupRole else { return nil }
         let selection = range(metadata[kAXSelectedTextRangeAttribute] as CFTypeRef?)
-        let bounds = bounds(position: metadata[kAXPositionAttribute], size: metadata[kAXSizeAttribute])
+        let bounds = rect(metadata["AXFrame"] as CFTypeRef?).flatMap { $0.isEmpty ? nil : $0 }
+            ?? bounds(position: metadata[kAXPositionAttribute], size: metadata[kAXSizeAttribute])
         let viewport = bounds?.insetBy(dx: -8, dy: -12)
         func isNearField(_ rect: CGRect) -> Bool {
             guard rect.height > 0, rect.height < 150 else { return false }
@@ -90,7 +126,7 @@ enum EditorAccess {
            isNearField(rect) {
             return .line(CGRect(x: rect.minX, y: rect.minY, width: 0, height: rect.height))
         }
-        if selection != nil || role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole {
+        if editable {
             return bounds.map(Anchor.field)
         }
         return nil

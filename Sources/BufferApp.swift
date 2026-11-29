@@ -87,6 +87,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private let hoverPreview = HoverPreview()
     private var toast: NSPanel?
     private let accessLog = Logger(subsystem: "local.srez.clipboard", category: "access")
+    private let placementLog = Logger(subsystem: "local.srez.clipboard", category: "placement")
     private var target: NSRunningApplication?
     private var placement: PanelPlacement?
     private var mode: PanelMode = .compact
@@ -247,7 +248,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         rememberFrontmost()
         dismissCopyStatus()
         target = lastExternalApp.flatMap { $0.isTerminated ? nil : $0 }
-        placement = PanelPlacement.current(in: target)
+        let hasAccessibility = AXIsProcessTrusted()
+        placement = PanelPlacement.current(in: target, accessibilityGranted: hasAccessibility)
+        if let placement {
+            placementLog.info("Placement: app=\(self.target?.bundleIdentifier ?? "none", privacy: .public), accessibility=\(hasAccessibility, privacy: .public), source=\(placement.source.rawValue, privacy: .public)")
+        }
         poll()
         self.mode = mode
 
@@ -276,7 +281,11 @@ final class AppController: NSObject, NSApplicationDelegate {
             self.hoverPreview.hover(clip, row: row, inside: inside, menu: panel, placement: placement)
         }, perform: { [weak self] clip, paste in
             self?.use(clip, paste: paste)
-        }, close: { [weak self] in self?.hideHistory() }, destination: target?.localizedName,
+        }, close: { [weak self] in self?.hideHistory() },
+           grantCaretAccess: hasAccessibility ? nil : { [weak self] in
+               self?.hideHistory()
+               self?.openAccessSettings()
+           }, destination: target?.localizedName,
            destinationIcon: target?.icon, hotkeyLabel: hotkeyLabel)
         panel.hostRounded(root, radius: mode == .compact ? PanelCorners.compact : PanelCorners.history)
         panel.hasShadow = mode == .history

@@ -38,6 +38,7 @@ struct HistoryView: View {
     let preview: (Clip, Int, Bool) -> Void
     let perform: (Clip, Bool) -> Void
     let close: () -> Void
+    let grantCaretAccess: (() -> Void)?
     let destination: String?
     let destinationIcon: NSImage?
     let hotkeyLabel: String?
@@ -153,6 +154,17 @@ struct HistoryView: View {
                 .buttonStyle(PressStyle())
                 .help("Раскрыть историю")
                 Spacer(minLength: 0)
+                if let grantCaretAccess {
+                    Button(action: grantCaretAccess) {
+                        Image(systemName: "location.slash")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 30, height: CompactMenuMetrics.footerHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .help("Включить «Универсальный доступ» для привязки к каретке")
+                    .accessibilityLabel("Разрешить привязку к каретке")
+                }
                 if let selected {
                     Button {
                         perform(selected, hasTarget)

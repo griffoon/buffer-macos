@@ -21,8 +21,19 @@ enum CompactMenuMetrics {
 }
 
 struct PanelPlacement {
+    enum Source: String {
+        case caret, line, field, window, screen
+    }
+
     let anchor: CGRect
     let visibleFrame: CGRect
+    let source: Source
+
+    init(anchor: CGRect, visibleFrame: CGRect, source: Source = .caret) {
+        self.anchor = anchor
+        self.visibleFrame = visibleFrame
+        self.source = source
+    }
 
     func frame(for mode: PanelMode, entries: Int) -> CGRect {
         let inset: CGFloat = 12
@@ -33,7 +44,20 @@ struct PanelPlacement {
 
         let size = CGSize(width: min(CompactMenuMetrics.width, available.width),
                           height: min(CompactMenuMetrics.height(for: entries), available.height))
-        return beside(anchor, top: anchor.midY + size.height / 2, size: size, gap: 12, in: available)
+        switch source {
+        case .caret, .line:
+            return beside(anchor, top: anchor.midY + size.height / 2, size: size, gap: 12, in: available)
+        case .field:
+            let x = min(max(anchor.minX + inset, available.minX), available.maxX - size.width)
+            let above = anchor.maxY + 8
+            let below = anchor.minY - size.height - 8
+            let y = above + size.height <= available.maxY ? above : max(available.minY, below)
+            return CGRect(origin: CGPoint(x: x, y: min(y, available.maxY - size.height)), size: size)
+        case .window, .screen:
+            let x = min(max(anchor.maxX - inset - size.width, available.minX), available.maxX - size.width)
+            let y = min(max(anchor.minY + inset, available.minY), available.maxY - size.height)
+            return CGRect(origin: CGPoint(x: x, y: y), size: size)
+        }
     }
 
     func previewFrame(beside menu: CGRect, row: Int, size: CGSize) -> CGRect {
@@ -64,7 +88,7 @@ struct PanelPlacement {
     }
 
     @MainActor
-    static func current(in application: NSRunningApplication?) -> PanelPlacement? {
+    static func current(in application: NSRunningApplication?, accessibilityGranted: Bool) -> PanelPlacement? {
         let screens = NSScreen.screens
         guard let primary = screens.first else { return nil }
 
@@ -72,19 +96,20 @@ struct PanelPlacement {
             CGRect(x: rect.minX, y: primary.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
         }
 
-        let app = AXIsProcessTrusted() ? application.map { EditorAccess.application($0.processIdentifier) } : nil
-        let anchor: CGRect?
+        let app = accessibilityGranted ? application.map { EditorAccess.application($0.processIdentifier) } : nil
+        let input: (bounds: CGRect, source: Source)?
         switch app.flatMap(EditorAccess.anchor(in:)) {
-        case .caret(let rect), .line(let rect):
-            anchor = cocoa(rect)
+        case .caret(let rect):
+            input = (cocoa(rect), .caret)
+        case .line(let rect):
+            input = (cocoa(rect), .line)
         case .field(let rect):
-            let lineHeight = min(rect.height, 24)
-            anchor = CGRect(x: rect.minX + 10, y: cocoa(rect).maxY - lineHeight, width: 0, height: lineHeight)
+            input = (cocoa(rect), .field)
         case nil:
-            anchor = nil
+            input = nil
         }
-        if let anchor, let screen = screens.first(where: { $0.frame.contains(CGPoint(x: anchor.midX, y: anchor.midY)) }) {
-            return PanelPlacement(anchor: anchor, visibleFrame: screen.visibleFrame)
+        if let input, let screen = screens.first(where: { $0.frame.contains(CGPoint(x: input.bounds.midX, y: input.bounds.midY)) }) {
+            return PanelPlacement(anchor: input.bounds, visibleFrame: screen.visibleFrame, source: input.source)
         }
 
         let editorWindow = app.flatMap(EditorAccess.focusedWindow(in:))
@@ -97,14 +122,12 @@ struct PanelPlacement {
                 return overlap.isEmpty ? nil : (visible, overlap)
             }
             if let (visible, overlap) = placements.max(by: { $0.1.width * $0.1.height < $1.1.width * $1.1.height }) {
-                return PanelPlacement(anchor: CGRect(x: overlap.midX, y: overlap.midY, width: 0, height: 0),
-                                      visibleFrame: visible)
+                return PanelPlacement(anchor: overlap, visibleFrame: visible, source: .window)
             }
         }
 
         let frame = (NSScreen.main ?? primary).visibleFrame
-        return PanelPlacement(anchor: CGRect(x: frame.midX, y: frame.midY, width: 0, height: 0),
-                              visibleFrame: frame)
+        return PanelPlacement(anchor: frame, visibleFrame: frame, source: .screen)
     }
 
     private static func frontWindow(of pid: pid_t) -> CGRect? {
