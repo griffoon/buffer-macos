@@ -3,6 +3,8 @@ set -euo pipefail
 
 : "${BUFFER_REPOSITORY:?Set BUFFER_REPOSITORY to owner/repository}"
 : "${BUFFER_SPARKLE_DIR:?Set BUFFER_SPARKLE_DIR to an extracted Sparkle distribution}"
+: "${BUFFER_DEVELOPER_ID:?Set BUFFER_DEVELOPER_ID to a Developer ID Application signing identity}"
+: "${BUFFER_NOTARY_PROFILE:?Set BUFFER_NOTARY_PROFILE to a notarytool Keychain profile}"
 
 project="$(cd "$(dirname "$0")/.." && pwd)"
 sparkle="$(cd "$BUFFER_SPARKLE_DIR" && pwd)"
@@ -14,7 +16,8 @@ staging="$(mktemp -d "$output/.buffer-release.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 
 BUFFER_SPARKLE_PUBLIC_KEY="$("$sparkle/bin/generate_keys" --account "$account" -p)" \
-    BUFFER_UNIVERSAL=1 BUFFER_REPOSITORY="$BUFFER_REPOSITORY" BUFFER_SPARKLE_DIR="$sparkle" \
+    BUFFER_UNIVERSAL=1 BUFFER_DEVELOPER_ID="$BUFFER_DEVELOPER_ID" \
+    BUFFER_REPOSITORY="$BUFFER_REPOSITORY" BUFFER_SPARKLE_DIR="$sparkle" \
     "$project/build.sh" "$staging"
 app="$staging/Buffer.app"
 plist="$app/Contents/Info.plist"
@@ -23,8 +26,26 @@ build="$(plutil -extract CFBundleVersion raw "$plist")"
 minimum="$(plutil -extract LSMinimumSystemVersion raw "$plist")"
 release="https://github.com/$BUFFER_REPOSITORY/releases/tag/v$version"
 
+submission="$staging/Notarization.zip"
+ditto -c -k --sequesterRsrc --keepParent "$app" "$submission"
+result="$staging/notary-result.plist"
+if ! xcrun notarytool submit "$submission" --keychain-profile "$BUFFER_NOTARY_PROFILE" \
+    --wait --output-format plist >"$result" ||
+    [[ "$(plutil -extract status raw "$result")" != Accepted ]]; then
+    cat "$result" >&2
+    echo "Apple did not accept the release for notarization." >&2
+    exit 1
+fi
+xcrun stapler staple "$app"
+
 archive="$staging/Buffer-macOS.zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+ditto -x -k "$archive" "$staging/verification"
+verified_app="$staging/verification/Buffer.app"
+xcrun stapler validate "$verified_app"
+codesign --verify --deep --strict "$verified_app"
+syspolicy_check distribution "$verified_app"
+
 signature="$("$sparkle/bin/sign_update" --account "$account" -p "$archive")"
 "$sparkle/bin/sign_update" --account "$account" --verify "$archive" "$signature"
 length="$(stat -f %z "$archive")"

@@ -59,7 +59,24 @@ if [[ "${BUFFER_UNIVERSAL:-0}" == 1 ]]; then
 else
     xcrun swiftc "${flags[@]}" -target "$(uname -m)-apple-macosx14.0" Sources/*.swift -o "$binary"
 fi
-codesign --force --sign - "$app"
+if [[ -n "${BUFFER_DEVELOPER_ID:-}" ]]; then
+    sign_distribution() {
+        codesign --force --sign "$BUFFER_DEVELOPER_ID" --timestamp --options runtime "$@"
+    }
+
+    if [[ -n "${BUFFER_SPARKLE_DIR:-}" ]]; then
+        framework="$frameworks/Sparkle.framework"
+        helpers="$framework/Versions/Current"
+        sign_distribution "$helpers/XPCServices/Installer.xpc"
+        sign_distribution --preserve-metadata=entitlements "$helpers/XPCServices/Downloader.xpc"
+        sign_distribution "$helpers/Autoupdate"
+        sign_distribution "$helpers/Updater.app"
+        sign_distribution "$framework"
+    fi
+    sign_distribution "$app"
+else
+    codesign --force --sign - "$app"
+fi
 codesign --verify --deep --strict "$app"
 rm -rf "$output/Buffer.app"
 mv "$app" "$output/Buffer.app"
