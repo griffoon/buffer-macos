@@ -20,7 +20,7 @@ struct ImagePreview: View {
             if let image {
                 Image(decorative: image, scale: 1).resizable().scaledToFit()
             } else {
-                Image(systemName: "photo").foregroundStyle(.secondary).accessibilityLabel("Предпросмотр недоступен")
+                Image(systemName: "photo").foregroundStyle(.secondary).accessibilityLabel(L10n.text("Preview unavailable"))
             }
         }
         .task(id: file) {

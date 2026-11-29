@@ -3,13 +3,64 @@ set -euo pipefail
 
 project="$(cd "$(dirname "$0")" && pwd)"
 output="${1:-$project/build}"
-app="$output/Буфер.app"
+mkdir -p "$output"
+output="$(cd "$output" && pwd)"
+staging="$(mktemp -d "$output/.buffer-build.XXXXXX")"
+trap 'rm -rf "$staging"' EXIT
+app="$staging/Buffer.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
-cp "$project/Info.plist" "$app/Contents/Info.plist"
+plist="$app/Contents/Info.plist"
+cp "$project/Info.plist" "$plist"
 cp "$project/Resources/Buffer.icns" "$app/Contents/Resources/Buffer.icns"
-target="$(uname -m)-apple-macosx14.0"
-xcrun swiftc -O -target "$target" -module-cache-path "$output/ModuleCache" \
-    "$project"/Sources/*.swift -o "$app/Contents/MacOS/Buffer"
+cp -R "$project"/Resources/*.lproj "$app/Contents/Resources/"
+cp "$project/LICENSE" "$app/Contents/Resources/LICENSE.txt"
+
+repository="${BUFFER_REPOSITORY:-}"
+if [[ -z "$repository" ]]; then
+    remote="$(git -C "$project" remote get-url origin 2>/dev/null || true)"
+    if [[ "$remote" =~ ^(https://github\.com/|git@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
+        repository="${BASH_REMATCH[2]%.git}"
+    fi
+fi
+if [[ -n "$repository" ]]; then
+    if [[ ! "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+        echo "BUFFER_REPOSITORY must have the form owner/repository." >&2
+        exit 1
+    fi
+    plutil -insert BufferRepositoryURL -string "https://github.com/$repository" "$plist"
+fi
+
+flags=(-O -file-prefix-map "$project=." -module-cache-path "$output/ModuleCache")
+if [[ -n "${BUFFER_SPARKLE_DIR:-}" ]]; then
+    : "${repository:?Set BUFFER_REPOSITORY for the update feed}"
+    : "${BUFFER_SPARKLE_PUBLIC_KEY:?Set BUFFER_SPARKLE_PUBLIC_KEY for Sparkle}"
+    sparkle="$(cd "$BUFFER_SPARKLE_DIR" && pwd)"
+    frameworks="$app/Contents/Frameworks"
+    mkdir -p "$frameworks"
+    ditto "$sparkle/Sparkle.framework" "$frameworks/Sparkle.framework"
+    cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
+    plutil -insert SUFeedURL -string "https://github.com/$repository/releases/latest/download/appcast.xml" "$plist"
+    plutil -insert SUPublicEDKey -string "$BUFFER_SPARKLE_PUBLIC_KEY" "$plist"
+    plutil -insert SUEnableAutomaticChecks -bool YES "$plist"
+    plutil -insert SUAllowsAutomaticUpdates -bool YES "$plist"
+    plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$plist"
+    plutil -insert SURequireSignedFeed -bool YES "$plist"
+    flags+=(-D SPARKLE -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks)
+fi
+
+cd "$project"
+binary="$app/Contents/MacOS/Buffer"
+if [[ "${BUFFER_UNIVERSAL:-0}" == 1 ]]; then
+    for arch in arm64 x86_64; do
+        xcrun swiftc "${flags[@]}" -target "$arch-apple-macosx14.0" Sources/*.swift -o "$staging/$arch"
+    done
+    xcrun lipo -create "$staging/arm64" "$staging/x86_64" -output "$binary"
+else
+    xcrun swiftc "${flags[@]}" -target "$(uname -m)-apple-macosx14.0" Sources/*.swift -o "$binary"
+fi
 codesign --force --sign - "$app"
-printf '%s\n' "$app"
+codesign --verify --deep --strict "$app"
+rm -rf "$output/Buffer.app"
+mv "$app" "$output/Buffer.app"
+printf '%s\n' "$output/Buffer.app"

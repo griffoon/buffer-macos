@@ -4,6 +4,9 @@ import Carbon.HIToolbox
 import Combine
 import OSLog
 import SwiftUI
+#if SPARKLE
+import Sparkle
+#endif
 
 enum HistoryKey {
     case move(Int), tab(Int), paste, copy, search, settings, dismiss, showHistory
@@ -98,6 +101,11 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var hotkeyLabel: String?
     private var nextPrune = Date()
     private var menuPaused: Bool?
+    #if SPARKLE
+    private var updater: SPUStandardUpdaterController?
+    private var automaticChecks: NSMenuItem?
+    private var automaticInstall: NSMenuItem?
+    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -108,6 +116,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         // Preserve the history directory used before the app was renamed.
         store = ClipboardStore(directory: support.appendingPathComponent("Srez", isDirectory: true))
 
+        #if SPARKLE
+        updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+        #endif
         installHotkey()
         installMenu()
         rememberFrontmost()
@@ -139,37 +150,104 @@ final class AppController: NSObject, NSApplicationDelegate {
         let mainMenu = NSMenu()
         let editItem = NSMenuItem()
         mainMenu.addItem(editItem)
-        let editMenu = NSMenu(title: "Правка")
+        let editMenu = NSMenu(title: L10n.text("Edit"))
         editItem.submenu = editMenu
-        editMenu.addItem(withTitle: "Вырезать", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Копировать", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Вставить", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Выбрать всё", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L10n.text("Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.text("Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.text("Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.text("Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         NSApp.mainMenu = mainMenu
 
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "clipboard", accessibilityDescription: "Буфер")
-        statusItem.button?.toolTip = "Буфер — история буфера обмена"
+        if statusItem == nil {
+            statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        }
+        statusItem.button?.image = NSImage(systemSymbolName: "clipboard", accessibilityDescription: L10n.text("Buffer"))
+        statusItem.button?.toolTip = L10n.text("Buffer — clipboard history")
         let menu = NSMenu()
-        let history = menu.addItem(withTitle: "Открыть историю", action: #selector(openHistory), keyEquivalent: "")
+        menu.delegate = self
+        let history = menu.addItem(withTitle: L10n.text("Open history"), action: #selector(openHistory), keyEquivalent: "")
         history.target = self
-        let compact = menu.addItem(withTitle: "Показать облачко", action: #selector(toggleHistory), keyEquivalent: "")
+        let compact = menu.addItem(withTitle: L10n.text("Show quick picker"), action: #selector(toggleHistory), keyEquivalent: "")
         compact.target = self
         if let hotkeyLabel {
             compact.title += "    \(hotkeyLabel)"
         } else {
-            let unavailable = menu.addItem(withTitle: "Глобальная клавиша занята", action: nil, keyEquivalent: "")
+            let unavailable = menu.addItem(withTitle: L10n.text("The global shortcut is unavailable"), action: nil, keyEquivalent: "")
             unavailable.isEnabled = false
         }
-        pauseItem = menu.addItem(withTitle: "Приостановить запись", action: #selector(togglePause), keyEquivalent: "")
+        pauseItem = menu.addItem(withTitle: L10n.text("Pause capture"), action: #selector(togglePause), keyEquivalent: "")
         pauseItem.target = self
         menu.addItem(NSMenuItem.separator())
-        let access = menu.addItem(withTitle: "Универсальный доступ…", action: #selector(openAccessSettings), keyEquivalent: "")
+        let access = menu.addItem(withTitle: L10n.text("Accessibility…"), action: #selector(openAccessSettings), keyEquivalent: "")
         access.target = self
-        let quit = menu.addItem(withTitle: "Выйти из Буфера", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let language = menu.addItem(withTitle: L10n.text("Language"), action: nil, keyEquivalent: "")
+        let languageMenu = NSMenu()
+        language.submenu = languageMenu
+        for option in AppLanguage.allCases {
+            let item = languageMenu.addItem(withTitle: option.displayName, action: #selector(setLanguage(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option.rawValue
+            item.state = option == AppLanguage.current ? .on : .off
+        }
+
+        if repositoryURL != nil {
+            menu.addItem(NSMenuItem.separator())
+            let repository = menu.addItem(withTitle: L10n.text("Project on GitHub"), action: #selector(openRepository), keyEquivalent: "")
+            repository.target = self
+            let releases = menu.addItem(withTitle: L10n.text("Release Notes"), action: #selector(openReleases), keyEquivalent: "")
+            releases.target = self
+        }
+        #if SPARKLE
+        if let updater {
+            let check = menu.addItem(withTitle: L10n.text("Check for Updates…"),
+                                     action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "")
+            check.target = updater
+            automaticChecks = menu.addItem(withTitle: L10n.text("Check for Updates Automatically"),
+                                           action: #selector(toggleAutomaticChecks), keyEquivalent: "")
+            automaticChecks?.target = self
+            automaticInstall = menu.addItem(withTitle: L10n.text("Install Updates Automatically"),
+                                            action: #selector(toggleAutomaticInstall), keyEquivalent: "")
+            automaticInstall?.target = self
+        }
+        #endif
+        menu.addItem(NSMenuItem.separator())
+        let quit = menu.addItem(withTitle: L10n.text("Quit Buffer"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         statusItem.menu = menu
     }
+
+    private var repositoryURL: URL? {
+        guard let value = Bundle.main.object(forInfoDictionaryKey: "BufferRepositoryURL") as? String else { return nil }
+        return URL(string: value)
+    }
+
+    @objc private func openRepository() {
+        if let repositoryURL { NSWorkspace.shared.open(repositoryURL) }
+    }
+
+    @objc private func openReleases() {
+        if let repositoryURL { NSWorkspace.shared.open(repositoryURL.appendingPathComponent("releases")) }
+    }
+
+    @objc private func setLanguage(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? String, let language = AppLanguage(rawValue: value) else { return }
+        AppLanguage.current = language
+        hideHistory()
+        menuPaused = nil
+        installMenu()
+        poll()
+    }
+
+    #if SPARKLE
+    @objc private func toggleAutomaticChecks() { updater?.updater.automaticallyChecksForUpdates.toggle() }
+
+    @objc private func toggleAutomaticInstall() {
+        guard let updater = updater?.updater else { return }
+        updater.automaticallyDownloadsUpdates.toggle()
+        if updater.automaticallyDownloadsUpdates { updater.automaticallyChecksForUpdates = true }
+    }
+    #endif
 
     private func installHotkey() {
         var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -210,16 +288,16 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc private func poll() {
         let app = NSWorkspace.shared.frontmostApplication
         let source = app?.processIdentifier == getpid() ? nil : app
-        store.poll(source: source?.localizedName ?? "Буфер обмена", bundleID: source?.bundleIdentifier)
+        store.poll(source: source?.localizedName ?? L10n.text("Clipboard"), bundleID: source?.bundleIdentifier)
         if Date() >= nextPrune {
             store.prune()
             nextPrune = Date().addingTimeInterval(60)
         }
         if menuPaused != store.paused {
             menuPaused = store.paused
-            pauseItem.title = store.paused ? "Возобновить запись" : "Приостановить запись"
+            pauseItem.title = store.paused ? L10n.text("Resume capture") : L10n.text("Pause capture")
             statusItem.button?.image = NSImage(systemSymbolName: store.paused ? "pause.circle" : "clipboard",
-                                               accessibilityDescription: "Буфер")
+                                               accessibilityDescription: L10n.text("Buffer"))
         }
     }
 
@@ -263,7 +341,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             panel = HistoryWindow(contentRect: NSRect(x: 0, y: 0, width: CompactMenuMetrics.width,
                                                            height: CompactMenuMetrics.height(for: store.entries.count)),
                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            panel.title = "Буфер"
+            panel.title = L10n.text("Buffer")
             panel.isReleasedWhenClosed = false
             panel.backgroundColor = .clear
             panel.isOpaque = false
@@ -338,9 +416,11 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func openInstalledCopy() -> Bool {
         let current = Bundle.main.bundleURL.resolvingSymlinksInPath()
-        let installed = URL(fileURLWithPath: "/Applications/Буфер.app", isDirectory: true).resolvingSymlinksInPath()
-        guard current != installed, let id = Bundle.main.bundleIdentifier,
-              Bundle(url: installed)?.bundleIdentifier == id else { return false }
+        guard let id = Bundle.main.bundleIdentifier,
+              let installed = ["/Applications/Buffer.app", "/Applications/Буфер.app"]
+                .map({ URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath() })
+                .first(where: { Bundle(url: $0)?.bundleIdentifier == id }),
+              current != installed else { return false }
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
         if running.contains(where: { $0.bundleURL?.resolvingSymlinksInPath() == installed }) {
             NSApp.terminate(nil)
@@ -379,9 +459,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         dismissCopyStatus()
         let label = HStack(spacing: 9) {
             Image(systemName: "doc.on.doc").accessibilityHidden(true)
-            Text("Скопировано · ⌘V")
+            Text(L10n.text("Copied · ⌘V"))
             if needsAccess {
-                Button("Настройки доступа") { [weak self] in self?.openAccessSettings() }
+                Button(L10n.text("Access Settings")) { [weak self] in self?.openAccessSettings() }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
@@ -450,6 +530,16 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private var windowIsOpen: Bool { window?.isVisible == true }
+}
+
+extension AppController: NSMenuDelegate {
+    func menuWillOpen(_ menu: NSMenu) {
+        #if SPARKLE
+        guard let updater = updater?.updater else { return }
+        automaticChecks?.state = updater.automaticallyChecksForUpdates ? .on : .off
+        automaticInstall?.state = updater.automaticallyDownloadsUpdates ? .on : .off
+        #endif
+    }
 }
 
 extension AppController: NSWindowDelegate {

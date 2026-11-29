@@ -86,7 +86,7 @@ final class HoverPreview {
         } else {
             preview = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                               backing: .buffered, defer: false)
-            preview.title = "Предпросмотр"
+            preview.title = L10n.text("Preview")
             preview.isReleasedWhenClosed = false
             preview.backgroundColor = .clear
             preview.isOpaque = false

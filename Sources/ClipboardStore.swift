@@ -7,10 +7,10 @@ enum ClipKind: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .text: "Текст"
-        case .link: "Ссылки"
-        case .image: "Изображения"
-        case .file: "Файлы"
+        case .text: L10n.text("Text")
+        case .link: L10n.text("Links")
+        case .image: L10n.text("Images")
+        case .file: L10n.text("Files")
         }
     }
 
@@ -42,11 +42,11 @@ enum Retention: Int, CaseIterable, Identifiable {
     var id: Int { rawValue }
     var label: String {
         switch self {
-        case .day: "1 день"
-        case .week: "7 дней"
-        case .month: "30 дней"
-        case .quarter: "90 дней"
-        case .forever: "Бессрочно"
+        case .day: L10n.text("1 day")
+        case .week: L10n.text("7 days")
+        case .month: L10n.text("30 days")
+        case .quarter: L10n.text("90 days")
+        case .forever: L10n.text("Forever")
         }
     }
 }
@@ -106,7 +106,7 @@ struct ClipboardPayload: Codable, Equatable {
                         body: names.joined(separator: "\n"), source: source, bundleID: bundleID)
         }
         if imageData != nil {
-            return Clip(kind: .image, title: "Изображение", body: "", source: source, bundleID: bundleID)
+            return Clip(kind: .image, title: L10n.text("Image"), body: "", source: source, bundleID: bundleID)
         }
         let strings = items.compactMap { values -> String? in
             let keys = [NSPasteboard.PasteboardType.string.rawValue, "public.url"]
@@ -125,7 +125,7 @@ struct ClipboardPayload: Codable, Equatable {
         let trimmed = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             guard items.contains(where: { $0["public.rtf"] != nil || $0["public.html"] != nil || $0["com.apple.flat-rtfd"] != nil || $0["com.apple.rtfd"] != nil }) else { return nil }
-            return Clip(kind: .text, title: "Форматированный текст", body: "", source: source, bundleID: bundleID)
+            return Clip(kind: .text, title: L10n.text("Formatted text"), body: "", source: source, bundleID: bundleID)
         }
         if let url = URL(string: trimmed), let host = url.host,
            ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
@@ -207,7 +207,7 @@ final class ClipboardStore: ObservableObject {
                 entries = try JSONDecoder().decode([Clip].self, from: Data(contentsOf: indexURL))
             }
         } catch {
-            self.error = "Не удалось открыть историю. Проверьте доступ к папке приложения."
+            self.error = L10n.text("Could not open history. Check access to Buffer’s data folder.")
             readable = false
         }
         prune()
@@ -262,7 +262,7 @@ final class ClipboardStore: ObservableObject {
                 }
             }
         } catch {
-            self.error = "Не удалось сохранить запись истории."
+            self.error = L10n.text("Could not save the history item.")
         }
     }
 
@@ -288,10 +288,10 @@ final class ClipboardStore: ObservableObject {
             let payload = try payload(for: clip)
             let written = payload.write(to: board)
             changeCount = board.changeCount
-            if !written { error = "Не удалось записать элемент в буфер обмена." }
+            if !written { error = L10n.text("Could not write the item to the clipboard.") }
             return written
         } catch {
-            self.error = "Не удалось прочитать сохранённый элемент."
+            self.error = L10n.text("Could not read the saved item.")
             return false
         }
     }
@@ -303,7 +303,7 @@ final class ClipboardStore: ObservableObject {
         do {
             try save(updated)
         } catch {
-            self.error = "Не удалось обновить закрепления."
+            self.error = L10n.text("Could not update pinned items.")
         }
     }
 
@@ -322,14 +322,14 @@ final class ClipboardStore: ObservableObject {
         do {
             try save(entries.filter { !removed.contains($0.id) })
         } catch {
-            self.error = "Не удалось обновить историю."
+            self.error = L10n.text("Could not update history.")
             return
         }
         for clip in discarded {
             do {
                 try FileManager.default.removeItem(at: payloadURL(for: clip.id))
             } catch {
-                self.error = "Некоторые файлы удалённой истории остались на диске."
+                self.error = L10n.text("Some deleted history files are still on disk.")
             }
         }
     }

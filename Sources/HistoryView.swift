@@ -7,8 +7,8 @@ private enum Filter: Hashable {
 
     var label: String {
         switch self {
-        case .history: "Все"
-        case .pinned: "Закреплённое"
+        case .history: L10n.text("All")
+        case .pinned: L10n.text("Pinned")
         case .kind(let kind): kind.label
         }
     }
@@ -89,6 +89,7 @@ struct HistoryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .modifier(PanelSurface(compact: mode == .compact))
         .foregroundStyle(.primary)
+        .environment(\.locale, AppLanguage.current.locale)
         .defaultFocus($focus, .cards, priority: .userInitiated)
         .task {
             await Task.yield()
@@ -107,13 +108,13 @@ struct HistoryView: View {
                 confirmingClear = true
             }
         }) { settings }
-        .alert("Очистить историю?", isPresented: $confirmingClear) {
-            Button("Отмена", role: .cancel) {}
-            Button("Очистить", role: .destructive) { store.removeUnpinned() }
+        .alert(L10n.text("Clear history?"), isPresented: $confirmingClear) {
+            Button(L10n.text("Cancel"), role: .cancel) {}
+            Button(L10n.text("Clear"), role: .destructive) { store.removeUnpinned() }
         } message: {
-            Text("Закреплённые элементы сохранятся.")
+            Text(L10n.text("Pinned items will be kept."))
         }
-        .alert("Буфер", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
+        .alert(L10n.text("Buffer"), isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("OK") { store.error = nil }
         } message: {
             Text(store.error ?? "")
@@ -144,7 +145,7 @@ struct HistoryView: View {
                 Button {
                     switchMode(to: .history)
                 } label: {
-                    Label("История", systemImage: "arrow.up.left.and.arrow.down.right")
+                    Label(L10n.text("History"), systemImage: "arrow.up.left.and.arrow.down.right")
                         .labelStyle(CompactLabel())
                         .font(.system(size: 12, weight: .medium))
                         .padding(.horizontal, 7)
@@ -152,7 +153,7 @@ struct HistoryView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressStyle())
-                .help("Раскрыть историю")
+                .help(L10n.text("Expand history"))
                 Spacer(minLength: 0)
                 if let grantCaretAccess {
                     Button(action: grantCaretAccess) {
@@ -162,8 +163,8 @@ struct HistoryView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(PressStyle())
-                    .help("Включить «Универсальный доступ» для привязки к каретке")
-                    .accessibilityLabel("Разрешить привязку к каретке")
+                    .help(L10n.text("Enable Accessibility to position Buffer at the caret"))
+                    .accessibilityLabel(L10n.text("Enable caret positioning"))
                 }
                 if let selected {
                     Button {
@@ -175,8 +176,8 @@ struct HistoryView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(PressStyle())
-                    .help(hasTarget ? "Вставить" : "Копировать")
-                    .accessibilityLabel(hasTarget ? "Вставить" : "Копировать")
+                    .help(hasTarget ? L10n.text("Paste") : L10n.text("Copy"))
+                    .accessibilityLabel(hasTarget ? L10n.text("Paste") : L10n.text("Copy"))
                 }
             }
             .frame(height: CompactMenuMetrics.footerHeight)
@@ -202,7 +203,7 @@ struct HistoryView: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Label("История", systemImage: "clock")
+            Label(L10n.text("History"), systemImage: "clock")
                 .font(.system(size: 14, weight: .semibold))
                 .labelStyle(CompactLabel())
                 .padding(.horizontal, 8)
@@ -227,9 +228,9 @@ struct HistoryView: View {
                 .layoutPriority(1)
 
             HStack(spacing: 0) {
-                iconButton("Показать облачко", symbol: "arrow.down.right.and.arrow.up.left") { switchMode(to: .compact) }
-                iconButton("Настройки", symbol: "gearshape") { showSettings = true }
-                iconButton("Закрыть", symbol: "xmark", action: close)
+                iconButton(L10n.text("Show quick picker"), symbol: "arrow.down.right.and.arrow.up.left") { switchMode(to: .compact) }
+                iconButton(L10n.text("Settings"), symbol: "gearshape") { showSettings = true }
+                iconButton(L10n.text("Close"), symbol: "xmark", action: close)
             }
             .modifier(GlassPill())
         }
@@ -261,18 +262,18 @@ struct HistoryView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
-            TextField("Поиск", text: $query)
+            TextField(L10n.text("Search"), text: $query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .focused($focus, equals: .search)
-                .accessibilityLabel("Поиск по истории")
+                .accessibilityLabel(L10n.text("Search history"))
                 .onSubmit { if let selected { perform(selected, hasTarget) } }
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Сбросить поиск")
+                .accessibilityLabel(L10n.text("Clear search"))
             }
         }
         .padding(.horizontal, 12)
@@ -393,7 +394,7 @@ struct HistoryView: View {
                     }
                     Text(clip.source).lineLimit(1)
                     Spacer(minLength: 2)
-                    Text(clip.date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
+                    Text(clip.date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(AppLanguage.current.locale)))
                         .lineLimit(1)
                 }
                 .font(.system(size: 11, weight: .medium))
@@ -446,13 +447,13 @@ struct HistoryView: View {
 
     @ViewBuilder
     private func clipActions(_ clip: Clip) -> some View {
-        Button("Копировать") { perform(clip, false) }
-        Button(clip.pinned ? "Открепить" : "Закрепить") { store.togglePin(clip) }
+        Button(L10n.text("Copy")) { perform(clip, false) }
+        Button(clip.pinned ? L10n.text("Unpin") : L10n.text("Pin")) { store.togglePin(clip) }
         if let id = clip.bundleID, store.excludedApps[id] == nil {
-            Button("Исключить «\(clip.source)»") { store.exclude(clip) }
+            Button(L10n.format("Exclude “%@”", clip.source)) { store.exclude(clip) }
         }
         Divider()
-        Button("Удалить", role: .destructive) { store.remove(clip) }
+        Button(L10n.text("Delete"), role: .destructive) { store.remove(clip) }
     }
 
     private var emptyState: some View {
@@ -470,10 +471,10 @@ struct HistoryView: View {
     }
 
     private var emptyMessage: String {
-        if !query.isEmpty { return "Ничего не найдено" }
-        if filter != .history { return "Здесь пока пусто" }
-        if store.paused { return "Запись истории приостановлена" }
-        return "Скопируйте что-нибудь, чтобы начать"
+        if !query.isEmpty { return L10n.text("No matches") }
+        if filter != .history { return L10n.text("Nothing here yet") }
+        if store.paused { return L10n.text("History capture is paused") }
+        return L10n.text("Copy something to get started")
     }
 
     private func footer(selected: Clip?) -> some View {
@@ -486,7 +487,7 @@ struct HistoryView: View {
                             .frame(width: 17, height: 17)
                             .accessibilityHidden(true)
                     }
-                    Text("Вставка в «\(destination)»")
+                    Text(L10n.format("Paste into “%@”", destination))
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                 }
@@ -495,7 +496,7 @@ struct HistoryView: View {
                 .modifier(GlassPill())
             }
             if store.paused {
-                Label("На паузе", systemImage: "pause.circle")
+                Label(L10n.text("Paused"), systemImage: "pause.circle")
                     .font(.system(size: 11, weight: .medium))
                     .padding(.horizontal, 11)
                     .frame(height: 33)
@@ -508,15 +509,15 @@ struct HistoryView: View {
                     Text("←  →")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(.secondary)
-                        .help("Выбрать карточку")
+                        .help(L10n.text("Choose an item"))
                         .padding(.leading, 11)
-                    iconButton(selected.pinned ? "Открепить" : "Закрепить",
+                    iconButton(selected.pinned ? L10n.text("Unpin") : L10n.text("Pin"),
                                symbol: selected.pinned ? "pin.fill" : "pin") {
                         store.togglePin(selected)
                     }
                 }
                 .modifier(GlassPill())
-                iconButton(hasTarget ? "Вставить" : "Копировать",
+                iconButton(hasTarget ? L10n.text("Paste") : L10n.text("Copy"),
                            symbol: hasTarget ? "return" : "doc.on.doc") {
                     perform(selected, hasTarget)
                 }
@@ -527,7 +528,7 @@ struct HistoryView: View {
                     .padding(.horizontal, 11)
                     .frame(height: 33)
                     .modifier(GlassPill())
-                    .help("Открыть историю")
+                    .help(L10n.text("Open history"))
             }
         }
         .padding(.horizontal, 6)
@@ -537,21 +538,21 @@ struct HistoryView: View {
     private var settings: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("Настройки").font(.title2.bold())
+                Text(L10n.text("Settings")).font(.title2.bold())
                 Spacer()
-                Button("Готово") { showSettings = false }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Done")) { showSettings = false }.keyboardShortcut(.cancelAction)
             }
-            Picker("Хранить историю", selection: Binding(get: { store.retention }, set: store.setRetention)) {
+            Picker(L10n.text("Keep history"), selection: Binding(get: { store.retention }, set: store.setRetention)) {
                 ForEach(Retention.allCases) { Text($0.label).tag($0) }
             }
-            Text("Новый срок применяется сразу. Закреплённые записи хранятся бессрочно.")
+            Text(L10n.text("The new limit applies immediately. Pinned items are kept indefinitely."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Toggle("Приостановить запись истории", isOn: Binding(get: { store.paused }, set: store.setPaused))
+            Toggle(L10n.text("Pause history capture"), isOn: Binding(get: { store.paused }, set: store.setPaused))
             Divider()
-            Text("Исключённые приложения").font(.headline)
+            Text(L10n.text("Excluded apps")).font(.headline)
             if store.excludedApps.isEmpty {
-                Text("Приложения можно исключить из меню сохранённой записи.")
+                Text(L10n.text("Exclude an app from a saved item’s context menu."))
                     .foregroundStyle(.secondary)
             } else {
                 ScrollView {
@@ -559,7 +560,7 @@ struct HistoryView: View {
                         HStack {
                             Text(store.excludedApps[id] ?? id)
                             Spacer()
-                            Button("Вернуть") { store.include(id) }
+                            Button(L10n.text("Restore")) { store.include(id) }
                         }
                         .padding(.vertical, 3)
                     }
@@ -567,7 +568,7 @@ struct HistoryView: View {
                 .frame(maxHeight: 160)
             }
             Divider()
-            Button("Очистить незакреплённую историю…", role: .destructive) {
+            Button(L10n.text("Clear unpinned history…"), role: .destructive) {
                 clearAfterDismissal = true
                 showSettings = false
             }
@@ -743,10 +744,10 @@ private enum AppIcons {
 private extension ClipKind {
     var cardLabel: String {
         switch self {
-        case .text: "Текст"
-        case .link: "Ссылка"
-        case .image: "Изображение"
-        case .file: "Файл"
+        case .text: L10n.text("Text")
+        case .link: L10n.text("Link")
+        case .image: L10n.text("Image")
+        case .file: L10n.text("File")
         }
     }
 }
