@@ -16,6 +16,25 @@ cp "$project/Resources/Buffer.icns" "$app/Contents/Resources/Buffer.icns"
 cp -R "$project"/Resources/*.lproj "$app/Contents/Resources/"
 cp "$project/LICENSE" "$app/Contents/Resources/LICENSE.txt"
 
+icon_catalog="$project/Resources/Assets.car"
+# Ship the compiled catalog so routine builds also work with Command Line Tools.
+if [[ "${BUFFER_REBUILD_ICON:-0}" == 1 ]]; then
+    icon_output="$staging/icon"
+    mkdir -p "$icon_output"
+    minimum_system="$(plutil -extract LSMinimumSystemVersion raw "$plist")"
+    xcrun actool "$project/Resources/AppIcon.icon" --compile "$icon_output" \
+        --platform macosx --target-device mac --minimum-deployment-target "$minimum_system" \
+        --app-icon AppIcon --output-partial-info-plist "$icon_output/Info.plist"
+    icon_catalog="$icon_output/Assets.car"
+    test -s "$icon_catalog"
+fi
+if [[ -f "$icon_catalog" ]]; then
+    cp "$icon_catalog" "$app/Contents/Resources/Assets.car"
+    plutil -insert CFBundleIconName -string AppIcon "$plist"
+else
+    echo "Using the standard icon. To compile icon appearances, run with BUFFER_REBUILD_ICON=1 and Xcode 26 or newer." >&2
+fi
+
 repository="${BUFFER_REPOSITORY:-}"
 if [[ -z "$repository" ]]; then
     remote="$(git -C "$project" remote get-url origin 2>/dev/null || true)"

@@ -9,7 +9,7 @@ A clipboard history for macOS. Open a quick picker next to the text caret, then 
 ## Install
 
 1. Download **Buffer-macOS.zip**, unzip it, and move **Buffer.app** to **Applications**. The universal build supports Apple silicon and Intel Macs running macOS 14 or later. Liquid Glass is available on macOS 26 and later.
-2. Open Buffer. Its clipboard icon appears in the menu bar. Buffer 1.6.0 uses an ad hoc signature and macOS may block the first launch. If you trust the download and macOS offers **Open Anyway**, you can use it in **System Settings → Privacy & Security**. If macOS reports that the app is damaged, download a fresh copy from GitHub Releases and compare its SHA-256 checksum to `SHA256SUMS.txt` from the same release. [Apple’s first-launch instructions](https://support.apple.com/en-us/102445)
+2. Open Buffer. Its clipboard icon appears in the menu bar. The GitHub build uses an ad hoc signature and macOS may block the first launch. If you trust the download and macOS offers **Open Anyway**, you can use it in **System Settings → Privacy & Security**. If macOS reports that the app is damaged, download a fresh copy from GitHub Releases and compare its SHA-256 checksum to `SHA256SUMS.txt` from the same release. [Apple’s first-launch instructions](https://support.apple.com/en-us/102445)
 3. Enable Buffer in **System Settings → Privacy & Security → Accessibility** for automatic paste and caret positioning where the editor exposes it. If macOS still shows an older Buffer entry after an update, remove that entry and add **Buffer.app** from **Applications**.
 
 ## Use
@@ -32,9 +32,9 @@ History is saved locally in `~/Library/Application Support/Srez`. Use **Pause ca
 
 Use Xcode or its command-line tools with the macOS 26 SDK or later. Run `./build.sh` from this repository and open `build/Buffer.app`.
 
-For a public release, run `Tools/package-release.sh` with `BUFFER_REPOSITORY=owner/repo` and `BUFFER_SPARKLE_DIR` pointing to an extracted Sparkle 2.10.1 distribution. Set `BUFFER_DEVELOPER_ID` to the Developer ID Application signing identity in Keychain and `BUFFER_NOTARY_PROFILE` to a profile saved with `xcrun notarytool store-credentials`. [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+For a GitHub release, run `Tools/package-release.sh` with `BUFFER_REPOSITORY=owner/repo` and `BUFFER_SPARKLE_DIR` pointing to an extracted Sparkle 2.10.1 distribution. The default build uses an ad hoc signature. To notarize through Apple, also set `BUFFER_DEVELOPER_ID` to a Developer ID Application identity in Keychain and `BUFFER_NOTARY_PROFILE` to a profile saved with `xcrun notarytool store-credentials`. [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
-The script notarizes the application, attaches the Apple ticket, and checks the final ZIP with Gatekeeper. It then signs the ZIP and update feed for [Sparkle](https://sparkle-project.org/) with the Keychain key under `BUFFER_SPARKLE_ACCOUNT` (default `buffer-macos-updates`). Publish the ZIP, appcast, and SHA-256 checksums on the release whose tag matches the app version.
+The script verifies the app inside the final ZIP and signs the ZIP and update feed for [Sparkle](https://sparkle-project.org/) with the Keychain key under `BUFFER_SPARKLE_ACCOUNT` (default `buffer-macos-updates`). When notarization is configured, it also attaches and verifies the Apple ticket. Publish the ZIP, appcast, and SHA-256 checksums on the release whose tag matches the app version.
 
 ## License
 
@@ -51,7 +51,7 @@ Buffer is released under the [MIT License](LICENSE). The bundled Sparkle framewo
 ### Установка
 
 1. Скачайте **Buffer-macOS.zip**, распакуйте и перенесите **Buffer.app** в **Программы**. Одна сборка подходит для Mac на Apple silicon и Intel с macOS 14 или новее. Liquid Glass доступен с macOS 26.
-2. Запустите «Буфер». В строке меню появится значок буфера обмена. У версии 1.6.0 локальная подпись, поэтому macOS может заблокировать первый запуск. Если вы доверяете загрузке и macOS предлагает **Всё равно открыть**, воспользуйтесь этой кнопкой в разделе **Системные настройки → Конфиденциальность и безопасность**. Если macOS сообщает, что приложение повреждено, скачайте ZIP заново с GitHub Releases и сверьте его контрольную сумму с `SHA256SUMS.txt` из того же релиза. [Инструкция Apple](https://support.apple.com/ru-ru/102445)
+2. Запустите «Буфер». В строке меню появится значок буфера обмена. У сборки с GitHub локальная подпись, поэтому macOS может заблокировать первый запуск. Если вы доверяете загрузке и macOS предлагает **Всё равно открыть**, воспользуйтесь этой кнопкой в разделе **Системные настройки → Конфиденциальность и безопасность**. Если macOS сообщает, что приложение повреждено, скачайте ZIP заново с GitHub Releases и сверьте его контрольную сумму с `SHA256SUMS.txt` из того же релиза. [Инструкция Apple](https://support.apple.com/ru-ru/102445)
 3. Включите **Системные настройки → Конфиденциальность и безопасность → Универсальный доступ → Buffer** для автоматической вставки и определения каретки в редакторах, которые сообщают её положение. Если macOS после обновления показывает старую запись, удалите её и добавьте **Buffer.app** из **Программ**.
 4. Для русского интерфейса выберите **Language → Русский** в меню «Буфера».
 
@@ -73,6 +73,6 @@ Buffer is released under the [MIT License](LICENSE). The bundled Sparkle framewo
 
 ### Сборка и лицензия
 
-Установите Xcode или его инструменты командной строки с macOS 26 SDK или новее. Выполните `./build.sh` и откройте `build/Buffer.app`. Для публичного релиза скрипту сборки нужны сертификат Developer ID Application и профиль для отправки приложения на проверку Apple. Готовый архив и список обновлений подписывает Sparkle. [Инструкция по выпуску](#build-from-source)
+Установите Xcode или его инструменты командной строки с macOS 26 SDK или новее. Выполните `./build.sh` и откройте `build/Buffer.app`. Скрипт релиза подписывает архив и список обновлений для Sparkle. Для проверки сборки Apple можно дополнительно указать сертификат Developer ID Application и профиль для отправки. [Инструкция по выпуску](#build-from-source)
 
 Код «Буфера» распространяется по [лицензии MIT](LICENSE). Лицензия Sparkle находится внутри приложения.

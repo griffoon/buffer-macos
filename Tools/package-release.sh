@@ -3,8 +3,12 @@ set -euo pipefail
 
 : "${BUFFER_REPOSITORY:?Set BUFFER_REPOSITORY to owner/repository}"
 : "${BUFFER_SPARKLE_DIR:?Set BUFFER_SPARKLE_DIR to an extracted Sparkle distribution}"
-: "${BUFFER_DEVELOPER_ID:?Set BUFFER_DEVELOPER_ID to a Developer ID Application signing identity}"
-: "${BUFFER_NOTARY_PROFILE:?Set BUFFER_NOTARY_PROFILE to a notarytool Keychain profile}"
+developer_id="${BUFFER_DEVELOPER_ID:-}"
+notary_profile="${BUFFER_NOTARY_PROFILE:-}"
+if [[ -n "$developer_id" && -z "$notary_profile" || -z "$developer_id" && -n "$notary_profile" ]]; then
+    echo "Set both BUFFER_DEVELOPER_ID and BUFFER_NOTARY_PROFILE for an Apple-notarized release." >&2
+    exit 1
+fi
 
 project="$(cd "$(dirname "$0")/.." && pwd)"
 sparkle="$(cd "$BUFFER_SPARKLE_DIR" && pwd)"
@@ -16,7 +20,7 @@ staging="$(mktemp -d "$output/.buffer-release.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 
 BUFFER_SPARKLE_PUBLIC_KEY="$("$sparkle/bin/generate_keys" --account "$account" -p)" \
-    BUFFER_UNIVERSAL=1 BUFFER_DEVELOPER_ID="$BUFFER_DEVELOPER_ID" \
+    BUFFER_UNIVERSAL=1 BUFFER_DEVELOPER_ID="$developer_id" \
     BUFFER_REPOSITORY="$BUFFER_REPOSITORY" BUFFER_SPARKLE_DIR="$sparkle" \
     "$project/build.sh" "$staging"
 app="$staging/Buffer.app"
@@ -26,25 +30,28 @@ build="$(plutil -extract CFBundleVersion raw "$plist")"
 minimum="$(plutil -extract LSMinimumSystemVersion raw "$plist")"
 release="https://github.com/$BUFFER_REPOSITORY/releases/tag/v$version"
 
-submission="$staging/Notarization.zip"
-ditto -c -k --sequesterRsrc --keepParent "$app" "$submission"
-result="$staging/notary-result.plist"
-if ! xcrun notarytool submit "$submission" --keychain-profile "$BUFFER_NOTARY_PROFILE" \
-    --wait --output-format plist >"$result" ||
-    [[ "$(plutil -extract status raw "$result")" != Accepted ]]; then
-    cat "$result" >&2
-    echo "Apple did not accept the release for notarization." >&2
-    exit 1
-fi
-xcrun stapler staple "$app"
-
 archive="$staging/Buffer-macOS.zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+if [[ -n "$developer_id" ]]; then
+    result="$staging/notary-result.plist"
+    if ! xcrun notarytool submit "$archive" --keychain-profile "$notary_profile" \
+        --wait --output-format plist >"$result" ||
+        [[ "$(plutil -extract status raw "$result")" != Accepted ]]; then
+        cat "$result" >&2
+        echo "Apple did not accept the release for notarization." >&2
+        exit 1
+    fi
+    xcrun stapler staple "$app"
+    rm "$archive"
+    ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+fi
 ditto -x -k "$archive" "$staging/verification"
 verified_app="$staging/verification/Buffer.app"
-xcrun stapler validate "$verified_app"
 codesign --verify --deep --strict "$verified_app"
-syspolicy_check distribution "$verified_app"
+if [[ -n "$developer_id" ]]; then
+    xcrun stapler validate "$verified_app"
+    syspolicy_check distribution "$verified_app"
+fi
 
 signature="$("$sparkle/bin/sign_update" --account "$account" -p "$archive")"
 "$sparkle/bin/sign_update" --account "$account" --verify "$archive" "$signature"

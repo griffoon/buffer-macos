@@ -1,7 +1,39 @@
 import AppKit
 
-let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+struct Palette {
+    var tile: (UInt32, UInt32)
+    var board: (UInt32, UInt32)
+    var paper: (UInt32, UInt32)
+    var clip: (UInt32, UInt32)
+
+    static let light = Palette(
+        tile: (0xF3F7FC, 0xB6C6DA), board: (0x6796C3, 0x356B9C),
+        paper: (0xFFFFFF, 0xD4E6F2), clip: (0x578BAC, 0x2B5A80)
+    )
+    static let dark = Palette(
+        tile: (0x393C42, 0x181A20), board: (0x507DA6, 0x2D485F),
+        paper: (0xECF7FF, 0x95BBD9), clip: (0x93C7ED, 0x427BAE)
+    )
+}
+
 let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+let canvas = CGRect(x: 0, y: 0, width: 1024, height: 1024)
+let assets = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("Resources/AppIcon.icon/Assets")
+
+func mask(_ name: String) throws -> CGImage {
+    let url = assets.appendingPathComponent(name).appendingPathExtension("svg")
+    guard let image = NSImage(contentsOf: url),
+          let mask = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        throw CocoaError(.fileReadCorruptFile, userInfo: [NSURLErrorKey: url])
+    }
+    return mask
+}
+
+let board = try mask("Board")
+let paper = try mask("Paper")
+let clip = try mask("Clip")
 
 func color(_ rgb: UInt32, alpha: CGFloat = 1) -> CGColor {
     CGColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
@@ -9,31 +41,28 @@ func color(_ rgb: UInt32, alpha: CGFloat = 1) -> CGColor {
             blue: CGFloat(rgb & 255) / 255, alpha: alpha)
 }
 
-func rounded(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, _ radius: CGFloat) -> CGPath {
-    CGPath(roundedRect: CGRect(x: x, y: y, width: width, height: height),
-           cornerWidth: radius, cornerHeight: radius, transform: nil)
+func gradient(_ context: CGContext, _ colors: (UInt32, UInt32), top: CGFloat, bottom: CGFloat) {
+    let stops = [color(colors.0), color(colors.1)] as CFArray
+    guard let gradient = CGGradient(colorsSpace: colorSpace, colors: stops, locations: nil) else { return }
+    context.drawLinearGradient(gradient, start: CGPoint(x: 512, y: top), end: CGPoint(x: 512, y: bottom),
+                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
 }
 
-func fill(_ context: CGContext, _ path: CGPath, with color: CGColor) {
-    context.addPath(path)
-    context.setFillColor(color)
-    context.fillPath()
-}
-
-func gradient(_ context: CGContext, _ path: CGPath, from top: UInt32, to bottom: UInt32,
-              start: CGPoint, end: CGPoint) {
+func drawLayer(_ context: CGContext, mask: CGImage, colors: (UInt32, UInt32),
+               top: CGFloat, bottom: CGFloat, shadow: CGFloat) {
     context.saveGState()
-    context.addPath(path)
-    context.clip()
-    let colors = [color(top), color(bottom)] as CFArray
-    if let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: nil) {
-        context.drawLinearGradient(gradient, start: start, end: end,
-                                   options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-    }
+    context.setShadow(offset: CGSize(width: 0, height: -shadow / 2), blur: shadow,
+                      color: color(0x10233A, alpha: 0.42))
+    context.beginTransparencyLayer(auxiliaryInfo: nil)
+    context.saveGState()
+    context.clip(to: canvas, mask: mask)
+    gradient(context, colors, top: top, bottom: bottom)
+    context.restoreGState()
+    context.endTransparencyLayer()
     context.restoreGState()
 }
 
-func draw(size: Int) throws -> Data {
+func draw(size: Int, palette: Palette) throws -> Data {
     guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
                                   bytesPerRow: 0, space: colorSpace,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
@@ -42,48 +71,47 @@ func draw(size: Int) throws -> Data {
     let scale = CGFloat(size) / 1024
     context.scaleBy(x: scale, y: scale)
 
-    let tile = rounded(102, 102, 820, 820, 184)
+    let tile = CGPath(roundedRect: CGRect(x: 102, y: 102, width: 820, height: 820),
+                      cornerWidth: 184, cornerHeight: 184, transform: nil)
+    context.setShadow(offset: CGSize(width: 0, height: -11), blur: 25, color: color(0x17202D, alpha: 0.30))
+    context.addPath(tile)
+    context.setFillColor(color(palette.tile.1))
+    context.fillPath()
+    context.setShadow(offset: .zero, blur: 0)
+
     context.saveGState()
-    context.setShadow(offset: CGSize(width: 0, height: -16), blur: 30, color: color(0x001A45, alpha: 0.27))
-    fill(context, tile, with: color(0x134FBC))
-    context.restoreGState()
-    gradient(context, tile, from: 0x72D5FF, to: 0x2355DA,
-             start: CGPoint(x: 230, y: 924), end: CGPoint(x: 774, y: 152))
-    context.addPath(rounded(105, 105, 814, 814, 181))
-    context.setStrokeColor(color(0xFFFFFF, alpha: 0.35))
-    context.setLineWidth(5)
+    context.addPath(tile)
+    context.clip()
+    gradient(context, palette.tile, top: 922, bottom: 102)
+    context.addPath(tile)
+    context.setStrokeColor(color(0xFFFFFF, alpha: 0.40))
+    context.setLineWidth(9)
     context.strokePath()
-
-    let board = rounded(281, 226, 462, 526, 82)
-    context.saveGState()
-    context.setShadow(offset: CGSize(width: 0, height: -18), blur: 28, color: color(0x082D86, alpha: 0.40))
-    fill(context, board, with: color(0xACDBFF))
+    drawLayer(context, mask: board, colors: palette.board, top: 781, bottom: 217, shadow: 30)
+    drawLayer(context, mask: paper, colors: palette.paper, top: 731, bottom: 270, shadow: 16)
+    drawLayer(context, mask: clip, colors: palette.clip, top: 837, bottom: 683, shadow: 18)
     context.restoreGState()
-    gradient(context, board, from: 0xD7F2FF, to: 0x99CCFD,
-             start: CGPoint(x: 360, y: 750), end: CGPoint(x: 640, y: 227))
 
-    let paper = rounded(319, 266, 386, 448, 56)
-    gradient(context, paper, from: 0xFFFFFF, to: 0xE5F2FF,
-             start: CGPoint(x: 397, y: 712), end: CGPoint(x: 628, y: 264))
-
-    fill(context, rounded(472, 741, 80, 68, 34), with: color(0xE8F8FF))
-    let clasp = rounded(398, 664, 228, 100, 36)
-    gradient(context, clasp, from: 0xFFFFFF, to: 0xBCDEFF,
-             start: CGPoint(x: 512, y: 767), end: CGPoint(x: 512, y: 657))
-    fill(context, rounded(391, 543, 242, 27, 13), with: color(0x2C7DDD))
-    fill(context, rounded(391, 465, 192, 27, 13), with: color(0x5B9CE8))
-    fill(context, rounded(391, 387, 151, 27, 13), with: color(0x8BB8ED))
-
-    guard let image = context.makeImage(), let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+    guard let image = context.makeImage(),
+          let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
         throw CocoaError(.fileWriteUnknown)
     }
     return png
 }
 
+let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 for nominal in [16, 32, 128, 256, 512] {
     for scale in [1, 2] {
         let suffix = scale == 2 ? "@2x" : ""
         let name = "icon_\(nominal)x\(nominal)\(suffix).png"
-        try draw(size: nominal * scale).write(to: directory.appendingPathComponent(name))
+        try draw(size: nominal * scale, palette: .light).write(to: directory.appendingPathComponent(name))
     }
+}
+
+if CommandLine.arguments.count > 2 {
+    let previews = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+    try FileManager.default.createDirectory(at: previews, withIntermediateDirectories: true)
+    try draw(size: 384, palette: .light).write(to: previews.appendingPathComponent("Buffer-Light.png"))
+    try draw(size: 384, palette: .dark).write(to: previews.appendingPathComponent("Buffer-Dark.png"))
 }
