@@ -14,6 +14,10 @@ enum PanelCorners {
     static let history: CGFloat = 22
 }
 
+private final class PanelContent<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 extension NSWindow {
     func hostRounded<Content: View>(_ root: Content, radius: CGFloat) {
         let container = NSView(frame: contentView?.bounds ?? contentLayoutRect)
@@ -22,7 +26,7 @@ extension NSWindow {
         container.layer?.cornerRadius = radius
         container.layer?.masksToBounds = true
 
-        let hosted = NSHostingView(rootView: root)
+        let hosted = PanelContent(rootView: root)
         hosted.frame = container.bounds
         hosted.autoresizingMask = [.width, .height]
         container.addSubview(hosted)
@@ -109,8 +113,12 @@ final class AppController: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(applicationActivated), name: NSWorkspace.didActivateApplicationNotification, object: nil
         )
-        timer = Timer(timeInterval: 0.25, target: self, selector: #selector(poll), userInfo: nil, repeats: true)
-        if let timer { RunLoop.main.add(timer, forMode: .common) }
+        let clipboardTimer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poll() }
+        }
+        clipboardTimer.tolerance = 0.05
+        timer = clipboardTimer
+        RunLoop.main.add(clipboardTimer, forMode: .common)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -237,11 +245,10 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func showPanel(_ mode: PanelMode) {
         rememberFrontmost()
-        poll()
-        toast?.orderOut(nil)
-        toast = nil
+        dismissCopyStatus()
         target = lastExternalApp.flatMap { $0.isTerminated ? nil : $0 }
         placement = PanelPlacement.current(in: target)
+        poll()
         self.mode = mode
 
         let panel: HistoryWindow
@@ -301,7 +308,12 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func hideHistory() {
         hoverPreview.dismiss()
-        window?.orderOut(nil)
+        guard let window else { return }
+        window.orderOut(nil)
+        // Let the current SwiftUI action finish before releasing its view tree.
+        DispatchQueue.main.async { [weak window] in
+            if let window, !window.isVisible { window.contentView = nil }
+        }
     }
 
     private func use(_ clip: Clip, paste: Bool) {
@@ -347,8 +359,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     @objc private func openAccessSettings() {
         reportAccess()
-        toast?.orderOut(nil)
-        toast = nil
+        dismissCopyStatus()
         if let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(settings)
         }
@@ -356,12 +367,12 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func showCopyStatus(needsAccess: Bool) {
         guard let placement else { return }
-        toast?.orderOut(nil)
+        dismissCopyStatus()
         let label = HStack(spacing: 9) {
             Image(systemName: "doc.on.doc").accessibilityHidden(true)
             Text("Скопировано · ⌘V")
             if needsAccess {
-                Button("Настройки доступа", action: openAccessSettings)
+                Button("Настройки доступа") { [weak self] in self?.openAccessSettings() }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
@@ -386,9 +397,13 @@ final class AppController: NSObject, NSApplicationDelegate {
         toast = overlay
         DispatchQueue.main.asyncAfter(deadline: .now() + (needsAccess ? 6 : 2.5)) { [weak self, weak overlay] in
             guard let self, let overlay, self.toast === overlay else { return }
-            overlay.orderOut(nil)
-            self.toast = nil
+            self.dismissCopyStatus()
         }
+    }
+
+    private func dismissCopyStatus() {
+        toast?.close()
+        toast = nil
     }
 
     private func pasteWhenActive(in target: NSRunningApplication, attempts: Int, changeCount: Int) {

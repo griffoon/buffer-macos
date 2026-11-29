@@ -44,6 +44,7 @@ final class HoverPreview {
         hideTask = nil
         hoveredRow = nil
         panel?.orderOut(nil)
+        panel?.contentView = nil
     }
 
     private func previewText(for clip: Clip, rowWidth: CGFloat) -> String? {

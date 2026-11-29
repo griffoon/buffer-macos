@@ -82,7 +82,8 @@ struct ClipboardPayload: Codable, Equatable {
             for type in types where Self.formats.contains(type.rawValue) {
                 values[type.rawValue] = item.data(forType: type)
             }
-            if let string = item.string(forType: .string) {
+            if values[NSPasteboard.PasteboardType.string.rawValue] == nil,
+               let string = item.string(forType: .string) {
                 values[NSPasteboard.PasteboardType.string.rawValue] = Data(string.utf8)
             }
             if !values.isEmpty { stored.append(values) }
@@ -212,7 +213,7 @@ final class ClipboardStore: ObservableObject {
         prune()
     }
 
-    private func payloadURL(_ id: UUID) -> URL {
+    func payloadURL(for id: UUID) -> URL {
         directory.appendingPathComponent(id.uuidString).appendingPathExtension("plist")
     }
 
@@ -222,7 +223,7 @@ final class ClipboardStore: ObservableObject {
     }
 
     func payload(for clip: Clip) throws -> ClipboardPayload {
-        try PropertyListDecoder().decode(ClipboardPayload.self, from: Data(contentsOf: payloadURL(clip.id)))
+        try PropertyListDecoder().decode(ClipboardPayload.self, from: Data(contentsOf: payloadURL(for: clip.id), options: .mappedIfSafe))
     }
 
     func poll(source: String, bundleID: String?) {
@@ -251,7 +252,7 @@ final class ClipboardStore: ObservableObject {
             } else {
                 let encoder = PropertyListEncoder()
                 encoder.outputFormat = .binary
-                let url = payloadURL(clip.id)
+                let url = payloadURL(for: clip.id)
                 try encoder.encode(payload).write(to: url, options: .atomic)
                 do {
                     try save([clip] + entries)
@@ -326,7 +327,7 @@ final class ClipboardStore: ObservableObject {
         }
         for clip in discarded {
             do {
-                try FileManager.default.removeItem(at: payloadURL(clip.id))
+                try FileManager.default.removeItem(at: payloadURL(for: clip.id))
             } catch {
                 self.error = "Некоторые файлы удалённой истории остались на диске."
             }

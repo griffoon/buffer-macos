@@ -5,6 +5,7 @@ import Carbon.HIToolbox
 enum EditorAccess {
     enum Anchor {
         case caret(CGRect)
+        case line(CGRect)
         case field(CGRect)
     }
 
@@ -15,40 +16,109 @@ enum EditorAccess {
     }
 
     static func anchor(in app: AXUIElement) -> Anchor? {
-        guard let focused = element(attribute(kAXFocusedUIElementAttribute, of: app)) else { return nil }
-        AXUIElementSetMessagingTimeout(focused, 0.075)
-        guard attribute(kAXSubroleAttribute, of: focused) as? String != kAXSecureTextFieldSubrole else { return nil }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.16
+        var pid: pid_t = 0
+        AXUIElementGetPid(app, &pid)
 
-        if let selection = range(attribute(kAXSelectedTextRangeAttribute, of: focused)) {
-            if let rect = textBounds(CFRange(location: selection.location, length: 0), in: focused) {
-                return .caret(rect)
-            }
-            if selection.length > 0, let rect = textBounds(selection, in: focused) {
-                return .caret(CGRect(x: rect.minX, y: rect.minY, width: 0, height: rect.height))
-            }
-            let line = attribute(kAXInsertionPointLineNumberAttribute, of: focused) as? NSNumber
-            let lineRange = line.flatMap { range(parameter(kAXRangeForLineParameterizedAttribute, $0, of: focused)) }
-            let atLineStart = selection.location == 0 || selection.location == lineRange?.location
-            let adjacent = CFRange(location: atLineStart ? selection.location : selection.location - 1, length: 1)
-            if let rect = textBounds(adjacent, in: focused) {
-                return .caret(CGRect(x: atLineStart ? rect.minX : rect.maxX, y: rect.minY,
-                                     width: 0, height: rect.height))
+        let system = AXUIElementCreateSystemWide()
+        let systemFocus = element(attribute(kAXFocusedUIElementAttribute, of: system))
+        let appFocus = element(attribute(kAXFocusedUIElementAttribute, of: app))
+        var candidates: [AXUIElement] = []
+        if let systemFocus, belongsToApplication(systemFocus, pid: pid) { candidates.append(systemFocus) }
+        if let appFocus, !candidates.contains(where: { CFEqual($0, appFocus) }) { candidates.append(appFocus) }
+
+        var approximate: Anchor?
+        for focused in candidates {
+            var candidate = focused
+            for _ in 0..<3 {
+                guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+                AXUIElementSetMessagingTimeout(candidate, 0.06)
+                switch anchor(of: candidate) {
+                case .caret(let rect): return .caret(rect)
+                case .line(let rect):
+                    if case .line = approximate { break }
+                    approximate = .line(rect)
+                case .field(let rect): approximate = approximate ?? .field(rect)
+                case nil: break
+                }
+                guard let child = element(attribute(kAXFocusedUIElementAttribute, of: candidate)),
+                      !CFEqual(candidate, child) else { break }
+                candidate = child
             }
         }
+        return approximate
+    }
 
-        // Web editors can publish geometry through an opaque text marker range.
-        if let markers = attribute("AXSelectedTextMarkerRange", of: focused),
-           let rect = rect(parameter("AXBoundsForTextMarkerRange", markers, of: focused)),
-           !rect.isNull, rect.height > 0 {
+    private static func belongsToApplication(_ element: AXUIElement, pid: pid_t) -> Bool {
+        var actual: pid_t = 0
+        return AXUIElementGetPid(element, &actual) == .success && actual == pid
+    }
+
+    private static func anchor(of field: AXUIElement) -> Anchor? {
+        let names = [kAXSubroleAttribute, kAXRoleAttribute, kAXSelectedTextRangeAttribute,
+                     kAXVisibleCharacterRangeAttribute, kAXInsertionPointLineNumberAttribute,
+                     kAXPositionAttribute, kAXSizeAttribute]
+        let metadata = attributes(names, of: field)
+        guard !metadata.isEmpty, metadata[kAXSubroleAttribute] as? String != kAXSecureTextFieldSubrole else { return nil }
+
+        let role = metadata[kAXRoleAttribute] as? String
+        let selection = range(metadata[kAXSelectedTextRangeAttribute] as CFTypeRef?)
+        let bounds = bounds(position: metadata[kAXPositionAttribute], size: metadata[kAXSizeAttribute])
+        let viewport = bounds?.insetBy(dx: -8, dy: -12)
+        func isNearField(_ rect: CGRect) -> Bool {
+            guard rect.height > 0, rect.height < 150 else { return false }
+            return viewport?.contains(CGPoint(x: rect.minX, y: rect.midY)) ?? true
+        }
+
+        let line = metadata[kAXInsertionPointLineNumberAttribute] as? NSNumber
+        let visible = range(metadata[kAXVisibleCharacterRangeAttribute] as CFTypeRef?)
+        if let selection, let offset = insertionOffset(selection, visible: visible),
+           offset != 0 || (line?.intValue ?? 0) <= 0,
+           let rect = caretBounds(at: offset, in: field), isNearField(rect) {
+            return .caret(rect)
+        }
+
+        // Browser editors can expose the selection through an opaque marker instead of an integer range.
+        if let markers = attribute("AXSelectedTextMarkerRange", of: field),
+           let rect = rect(parameter("AXBoundsForTextMarkerRange", markers, of: field)), isNearField(rect) {
             return .caret(CGRect(x: rect.minX, y: rect.minY, width: 0, height: rect.height))
         }
 
-        let role = attribute(kAXRoleAttribute, of: focused) as? String
-        if role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole,
-           let field = bounds(of: focused) {
-            return .field(field)
+        if let line, line.intValue >= 0,
+           let lineRange = range(parameter(kAXRangeForLineParameterizedAttribute, line, of: field)),
+           let rect = textBounds(CFRange(location: lineRange.location, length: min(1, lineRange.length)), in: field),
+           isNearField(rect) {
+            return .line(CGRect(x: rect.minX, y: rect.minY, width: 0, height: rect.height))
+        }
+        if selection != nil || role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole {
+            return bounds.map(Anchor.field)
         }
         return nil
+    }
+
+    private static func caretBounds(at offset: Int, in field: AXUIElement) -> CGRect? {
+        if let rect = textBounds(CFRange(location: offset, length: 0), in: field),
+           rect.width <= max(8, rect.height * 0.75) {
+            return rect
+        }
+
+        // The next glyph gives the new line at a wrap. At the end, use the previous glyph.
+        if let next = textBounds(CFRange(location: offset, length: 1), in: field) {
+            return CGRect(x: next.minX, y: next.minY, width: 0, height: next.height)
+        }
+        if offset > 0, let previous = textBounds(CFRange(location: offset - 1, length: 1), in: field) {
+            return CGRect(x: previous.maxX, y: previous.minY, width: 0, height: previous.height)
+        }
+        return nil
+    }
+
+    static func insertionOffset(_ selection: CFRange, visible: CFRange?) -> Int? {
+        guard selection.location >= 0, selection.location < Int.max, selection.length >= 0 else { return nil }
+        guard let visible else { return selection.location }
+        guard visible.location >= 0, visible.length >= 0,
+              selection.location >= visible.location,
+              selection.location - visible.location <= visible.length else { return nil }
+        return selection.location
     }
 
     static func focusedWindow(in app: AXUIElement) -> CGRect? {
@@ -88,6 +158,18 @@ enum EditorAccess {
         return false
     }
 
+    private static func attributes(_ names: [String], of element: AXUIElement) -> [String: Any] {
+        var output: CFArray?
+        let result = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &output)
+        if result == .success, let values = output as? [Any], values.count == names.count {
+            return Dictionary(uniqueKeysWithValues: zip(names, values))
+        }
+        if result == .cannotComplete || result == .invalidUIElement || result == .apiDisabled { return [:] }
+        return Dictionary(uniqueKeysWithValues: names.compactMap { name in
+            attribute(name, of: element).map { (name, $0) }
+        })
+    }
+
     private static func attribute(_ name: String, of element: AXUIElement) -> CFTypeRef? {
         var output: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &output) == .success else { return nil }
@@ -116,7 +198,8 @@ enum EditorAccess {
 
     private static func range(_ raw: CFTypeRef?) -> CFRange? {
         var result = CFRange()
-        guard let value = value(raw), AXValueGetValue(value, .cfRange, &result), result.location >= 0 else { return nil }
+        guard let value = value(raw), AXValueGetValue(value, .cfRange, &result),
+              result.location >= 0, result.length >= 0 else { return nil }
         return result
     }
 
@@ -136,12 +219,18 @@ enum EditorAccess {
     }
 
     private static func bounds(of element: AXUIElement) -> CGRect? {
-        guard let position = value(attribute(kAXPositionAttribute, of: element)),
-              let size = value(attribute(kAXSizeAttribute, of: element)) else { return nil }
+        let geometry = attributes([kAXPositionAttribute, kAXSizeAttribute], of: element)
+        return bounds(position: geometry[kAXPositionAttribute], size: geometry[kAXSizeAttribute])
+    }
+
+    private static func bounds(position: Any?, size: Any?) -> CGRect? {
+        guard let position = value(position as CFTypeRef?),
+              let size = value(size as CFTypeRef?) else { return nil }
         var origin = CGPoint.zero
         var dimensions = CGSize.zero
         guard AXValueGetValue(position, .cgPoint, &origin), AXValueGetValue(size, .cgSize, &dimensions),
-              dimensions.width > 0, dimensions.height > 0, origin.x.isFinite, origin.y.isFinite else { return nil }
+              dimensions.width > 0, dimensions.width.isFinite, dimensions.height > 0, dimensions.height.isFinite,
+              origin.x.isFinite, origin.y.isFinite else { return nil }
         return CGRect(origin: origin, size: dimensions)
     }
 }

@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import ImageIO
 import SwiftUI
 
 private enum Filter: Hashable {
@@ -59,25 +58,31 @@ struct HistoryView: View {
     private var results: [Clip] {
         if mode == .compact { return Array(store.entries.prefix(CompactMenuMetrics.maxRows)) }
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        if words.isEmpty {
+            return filter == .history ? store.entries : store.entries.filter(filter.includes)
+        }
         return store.entries.filter { clip in
-            filter.includes(clip) && words.allSatisfy { word in
-                [clip.title, clip.body, clip.source, clip.kind.label].contains {
-                    $0.localizedStandardContains(word)
-                }
-            }
+            guard filter.includes(clip) else { return false }
+            let fields = [clip.title, clip.body, clip.source, clip.kind.label]
+            return words.allSatisfy { word in fields.contains { $0.localizedStandardContains(word) } }
         }
     }
 
-    private var selected: Clip? {
-        results.first { $0.id == selection } ?? results.first
+    private var selected: Clip? { selected(in: results) }
+
+    private func selected(in clips: [Clip]) -> Clip? {
+        guard let selection else { return clips.first }
+        return clips.first { $0.id == selection } ?? clips.first
     }
 
     var body: some View {
+        let clips = results
+        let current = selected(in: clips)
         Group {
             if mode == .compact {
-                compactPanel
+                compactPanel(clips, selected: current)
             } else {
-                expandedPanel
+                expandedPanel(clips, selected: current)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -114,17 +119,17 @@ struct HistoryView: View {
         }
     }
 
-    private var compactPanel: some View {
+    private func compactPanel(_ clips: [Clip], selected: Clip?) -> some View {
         VStack(spacing: CompactMenuMetrics.footerSpacing) {
             VStack(spacing: CompactMenuMetrics.rowSpacing) {
-                if results.isEmpty {
+                if clips.isEmpty {
                     Text(emptyMessage)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: CompactMenuMetrics.rowHeight)
                 } else {
-                    ForEach(Array(results.enumerated()), id: \.element.id) { index, clip in
-                        compactRow(clip, index: index)
+                    ForEach(Array(clips.enumerated()), id: \.element.id) { index, clip in
+                        compactRow(clip, index: index, active: selected?.id == clip.id)
                     }
                 }
             }
@@ -167,17 +172,17 @@ struct HistoryView: View {
         .padding(CompactMenuMetrics.padding)
     }
 
-    private var expandedPanel: some View {
+    private func expandedPanel(_ clips: [Clip], selected: Clip?) -> some View {
         VStack(spacing: 8) {
             toolbar
             Group {
-                if results.isEmpty { emptyState } else { resultList }
+                if clips.isEmpty { emptyState } else { resultList(clips, selectedID: selected?.id) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .focusable(interactions: .edit)
             .focused($focus, equals: .cards)
             .focusEffectDisabled()
-            footer
+            footer(selected: selected)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -282,12 +287,12 @@ struct HistoryView: View {
         .accessibilityLabel(title)
     }
 
-    private var resultList: some View {
+    private func resultList(_ clips: [Clip], selectedID: UUID?) -> some View {
         ScrollViewReader { scroller in
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 11) {
-                    ForEach(results) { clip in
-                        resultCard(clip).id(clip.id)
+                    ForEach(clips) { clip in
+                        resultCard(clip, active: selectedID == clip.id).id(clip.id)
                     }
                 }
                 .padding(.horizontal, 3)
@@ -298,19 +303,17 @@ struct HistoryView: View {
             .onChange(of: selection) {
                 if let selection { scroller.scrollTo(selection) }
             }
-            .onChange(of: results.first?.id) {
-                if selection == nil, let id = results.first?.id { scroller.scrollTo(id, anchor: .leading) }
+            .onChange(of: clips.first?.id) {
+                if selection == nil, let id = clips.first?.id { scroller.scrollTo(id, anchor: .leading) }
             }
         }
         .frame(maxHeight: .infinity)
     }
 
-    private func compactRow(_ clip: Clip, index: Int) -> some View {
-        let active = selected?.id == clip.id
+    private func compactRow(_ clip: Clip, index: Int, active: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 8)
         return Button {
-            selection = clip.id
-            focus = .cards
+            perform(clip, hasTarget)
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: clip.kind.icon)
@@ -320,7 +323,7 @@ struct HistoryView: View {
                     .frame(width: 18)
                     .accessibilityHidden(true)
                 if clip.kind == .image {
-                    ImagePreview(id: clip.id) { try? store.payload(for: clip).imageData }
+                    ImagePreview(file: store.payloadURL(for: clip.id), pixels: 72)
                         .frame(width: 34, height: 23)
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                     Spacer(minLength: 0)
@@ -341,7 +344,6 @@ struct HistoryView: View {
             .contentShape(shape)
         }
         .buttonStyle(PressStyle())
-        .simultaneousGesture(TapGesture(count: 2).onEnded { perform(clip, hasTarget) })
         .onHover { inside in
             if inside { hovered = clip.id }
             else if hovered == clip.id { hovered = nil }
@@ -352,12 +354,10 @@ struct HistoryView: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func resultCard(_ clip: Clip) -> some View {
-        let active = selected?.id == clip.id
+    private func resultCard(_ clip: Clip, active: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 17)
         return Button {
-            selection = clip.id
-            focus = .cards
+            perform(clip, hasTarget)
         } label: {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 6) {
@@ -399,7 +399,6 @@ struct HistoryView: View {
             .contentShape(shape)
         }
         .buttonStyle(PressStyle(hover: true))
-        .simultaneousGesture(TapGesture(count: 2).onEnded { perform(clip, hasTarget) })
         .contextMenu { clipActions(clip) }
         .accessibilityLabel("\(clip.kind.cardLabel), \(clip.title), \(clip.source)")
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -409,7 +408,7 @@ struct HistoryView: View {
     private func cardContent(_ clip: Clip) -> some View {
         switch clip.kind {
         case .image:
-            ImagePreview(id: clip.id) { try? store.payload(for: clip).imageData }
+            ImagePreview(file: store.payloadURL(for: clip.id), pixels: 384)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -465,7 +464,7 @@ struct HistoryView: View {
         return "Скопируйте что-нибудь, чтобы начать"
     }
 
-    private var footer: some View {
+    private func footer(selected: Clip?) -> some View {
         HStack(spacing: 8) {
             if let destination {
                 HStack(spacing: 7) {
@@ -607,42 +606,12 @@ struct HistoryView: View {
 
     private func move(by step: Int, wraps: Bool = false) {
         let clips = results
-        guard let selected, let index = clips.firstIndex(where: { $0.id == selected.id }) else { return }
+        guard let selected = selected(in: clips), let index = clips.firstIndex(where: { $0.id == selected.id }) else { return }
         let next = wraps ? (index + step + clips.count) % clips.count
                          : min(clips.count - 1, max(0, index + step))
         selection = clips[next].id
     }
 }
-
-private struct ImagePreview: View {
-    let id: UUID
-    let load: () -> Data?
-    @State private var image: NSImage?
-
-    var body: some View {
-        Group {
-            if let image {
-                Image(nsImage: image).resizable().scaledToFit()
-            } else {
-                Image(systemName: "photo").foregroundStyle(.secondary).accessibilityLabel("Предпросмотр недоступен")
-            }
-        }
-        .task(id: id) {
-            guard let data = load() else { return }
-            if let source = CGImageSourceCreateWithData(data as CFData, nil),
-               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                   kCGImageSourceCreateThumbnailFromImageAlways: true,
-                   kCGImageSourceCreateThumbnailWithTransform: true,
-                   kCGImageSourceThumbnailMaxPixelSize: 440
-               ] as CFDictionary) {
-                image = NSImage(cgImage: thumbnail, size: .zero)
-            } else {
-                image = NSImage(data: data)
-            }
-        }
-    }
-}
-
 
 private struct CompactLabel: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -743,7 +712,11 @@ private struct CardHover: ViewModifier {
 }
 
 private enum AppIcons {
-    static let cache = NSCache<NSString, NSImage>()
+    static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 48
+        return cache
+    }()
 
     static func image(for bundleID: String) -> NSImage? {
         let key = bundleID as NSString

@@ -73,28 +73,38 @@ struct PanelPlacement {
         }
 
         let app = AXIsProcessTrusted() ? application.map { EditorAccess.application($0.processIdentifier) } : nil
-        let editor = app.flatMap(EditorAccess.anchor(in:))
         let anchor: CGRect?
-        switch editor {
-        case .caret(let rect):
+        switch app.flatMap(EditorAccess.anchor(in:)) {
+        case .caret(let rect), .line(let rect):
             anchor = cocoa(rect)
         case .field(let rect):
-            anchor = CGRect(x: rect.minX + 10, y: cocoa(rect).maxY - min(rect.height, 24), width: 0,
-                            height: min(rect.height, 24))
+            let lineHeight = min(rect.height, 24)
+            anchor = CGRect(x: rect.minX + 10, y: cocoa(rect).maxY - lineHeight, width: 0, height: lineHeight)
         case nil:
-            let window = app.flatMap(EditorAccess.focusedWindow(in:))
-                ?? application.flatMap { frontWindow(of: $0.processIdentifier) }
-            anchor = window.map {
-                let frame = cocoa($0)
-                return CGRect(x: frame.midX, y: frame.midY, width: 0, height: 0)
+            anchor = nil
+        }
+        if let anchor, let screen = screens.first(where: { $0.frame.contains(CGPoint(x: anchor.midX, y: anchor.midY)) }) {
+            return PanelPlacement(anchor: anchor, visibleFrame: screen.visibleFrame)
+        }
+
+        let editorWindow = app.flatMap(EditorAccess.focusedWindow(in:))
+            ?? application.flatMap { frontWindow(of: $0.processIdentifier) }
+        if let editorWindow {
+            let frame = cocoa(editorWindow)
+            let placements = screens.compactMap { screen -> (CGRect, CGRect)? in
+                let visible = screen.visibleFrame
+                let overlap = visible.intersection(frame)
+                return overlap.isEmpty ? nil : (visible, overlap)
+            }
+            if let (visible, overlap) = placements.max(by: { $0.1.width * $0.1.height < $1.1.width * $1.1.height }) {
+                return PanelPlacement(anchor: CGRect(x: overlap.midX, y: overlap.midY, width: 0, height: 0),
+                                      visibleFrame: visible)
             }
         }
 
-        let screen = anchor.flatMap { rect in
-            screens.first { $0.frame.contains(CGPoint(x: rect.midX, y: rect.midY)) }
-        } ?? NSScreen.main ?? primary
-        let fallback = CGRect(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY, width: 0, height: 0)
-        return PanelPlacement(anchor: anchor ?? fallback, visibleFrame: screen.visibleFrame)
+        let frame = (NSScreen.main ?? primary).visibleFrame
+        return PanelPlacement(anchor: CGRect(x: frame.midX, y: frame.midY, width: 0, height: 0),
+                              visibleFrame: frame)
     }
 
     private static func frontWindow(of pid: pid_t) -> CGRect? {
